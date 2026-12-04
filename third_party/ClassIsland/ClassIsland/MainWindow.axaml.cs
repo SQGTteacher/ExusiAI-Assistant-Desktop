@@ -264,6 +264,9 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
 
     private void PostInit()
     {
+        if (windowCallbacksStopped)
+            return;
+
         IAppHost.GetService<ISplashService>().SetDetailedStatus("正在初始化托盘菜单");
         // ExusiAI owns the tray entry in embedded mode. Accessing the upstream
         // icon would create a native registration even when the icon is hidden.
@@ -337,7 +340,8 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
     }
 
     private bool embeddedShowInitialized;
-    private bool windowClosed;
+    private bool windowCallbacksStopped;
+    private IPlatformSettings? observedPlatformSettings;
 
     public override void Show()
     {
@@ -368,8 +372,9 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
         IAppHost.GetService<ISplashService>().SetDetailedStatus("正在加载界面主题（1）");
         // UpdateTheme();
         UserPrefrenceUpdateStopwatch.Start();
-        AppBase.Current.PlatformSettings!.ColorValuesChanged += OnSystemEventsOnUserPreferenceChanged;
-        AppBase.Current.AppStopping += (sender, args) => AppBase.Current.PlatformSettings!.ColorValuesChanged -= OnSystemEventsOnUserPreferenceChanged;
+        observedPlatformSettings = AppBase.Current.PlatformSettings;
+        if (observedPlatformSettings is not null)
+            observedPlatformSettings.ColorValuesChanged += OnSystemEventsOnUserPreferenceChanged;
         span?.Finish();
     }
     
@@ -587,11 +592,23 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
         UpdateTheme();
     }
 
-    protected override void OnClosed(EventArgs e)
+    internal void StopWindowCallbacks()
     {
-        windowClosed = true;
+        if (windowCallbacksStopped)
+            return;
+
+        windowCallbacksStopped = true;
+        Win32Properties.RemoveWndProcHookCallback(this, ProcWnd);
+        if (observedPlatformSettings is not null)
+            observedPlatformSettings.ColorValuesChanged -= OnSystemEventsOnUserPreferenceChanged;
+        observedPlatformSettings = null;
         HighFreqTopmostRecheckTimer.Stop();
         TouchInFadingTimer.Stop();
+    }
+
+    protected override void OnClosed(EventArgs e)
+    {
+        StopWindowCallbacks();
         ViewModel.Settings.PropertyChanged -= SettingsOnPropertyChanged;
         ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
         SettingsService.PropertyChanged -= SettingsServiceOnPropertyChanged;
@@ -697,7 +714,7 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
 
     private IntPtr ProcWnd(IntPtr hwnd, uint msg, IntPtr param, IntPtr lParam, ref bool handled)
     {
-        if (!OperatingSystem.IsWindows())
+        if (windowCallbacksStopped || !OperatingSystem.IsWindows())
         {
             return nint.Zero;
         } 
@@ -758,7 +775,7 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
 
     private async void UpdateTheme()
     {
-        if (windowClosed)
+        if (windowCallbacksStopped)
             return;
 
         HighFreqTopmostRecheckTimer.IsEnabled = ViewModel.Settings.WindowTopmostRecheckMode == 3;
@@ -766,6 +783,8 @@ public partial class MainWindow : Window, ITopmostEffectPlayer
         {
             ViewModel.Settings.IsMouseClickingEnabled = false;
             await PlatformServices.DesktopToastService.ShowToastAsync("已禁用不支持的设置", "【启用鼠标点击】设置项目不再受到支持并已自动禁用，感谢您的支持与理解。");
+            if (windowCallbacksStopped)
+                return;
         }
         
         UpdateWindowPos();

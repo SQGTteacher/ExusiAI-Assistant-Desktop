@@ -30,11 +30,13 @@ public partial class App : Application
         // dispatcher alive until the main window has actually been shown.
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         base.OnStartup(e);
-        if (e.Args is ["--verify-classisland", var classIslandOutput])
+        if (e.Args is [var classIslandMode, var classIslandOutput] &&
+            classIslandMode is "--verify-classisland" or "--verify-classisland-stress")
         {
             try
             {
-                await ClassIslandVerification.RunAsync(classIslandOutput);
+                await ClassIslandVerification.RunAsync(classIslandOutput,
+                    stress: classIslandMode == "--verify-classisland-stress");
                 Shutdown(0);
             }
             catch (Exception exception)
@@ -46,12 +48,13 @@ public partial class App : Application
             return;
         }
         if (e.Args is [var lifecycleMode, var classIslandLifecycleOutput] &&
-            lifecycleMode is "--verify-classisland-lifecycle" or "--verify-classisland-soak")
+            lifecycleMode is "--verify-classisland-lifecycle" or "--verify-classisland-lifecycle-stress" or "--verify-classisland-soak")
         {
             try
             {
                 classIslandLifecycleOutput = Path.GetFullPath(classIslandLifecycleOutput);
                 await ClassIslandVerification.RunLifecycleAsync(classIslandLifecycleOutput,
+                    extended: lifecycleMode != "--verify-classisland-lifecycle",
                     soak: lifecycleMode == "--verify-classisland-soak");
                 Shutdown(0);
             }
