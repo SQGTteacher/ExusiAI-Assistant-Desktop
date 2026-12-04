@@ -22,7 +22,9 @@ public class WindowPlatformService : IWindowPlatformService, IDisposable
 
     private static WINEVENTPROC? _eventProc;
     
-    private List<EventHandler<ForegroundWindowChangedEventArgs>> _changedEventHandlers = [];
+    private event EventHandler<ForegroundWindowChangedEventArgs>? _changedEventHandlers;
+    private int _foregroundSubscriptionVersion;
+    private int? _pendingForegroundVersion;
 
     private bool _isMoving = false;
 
@@ -47,19 +49,14 @@ public class WindowPlatformService : IWindowPlatformService, IDisposable
             _hooks.Clear();
             _hooksUnhooked = true;
             _eventProc = null;
+            _changedEventHandlers = null;
+            _pendingForegroundVersion = null;
             GC.SuppressFinalize(this);
         }
     }
     
     private void InitEventHook()
     {
-        lock (_hookLock)
-        {
-            if (_hooksUnhooked)
-            {
-                return;
-            }
-        }
         _eventProc = PfnWinEventProc;
         uint[] events = [EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_MOVESIZEEND, EVENT_SYSTEM_MOVESIZESTART,
             EVENT_SYSTEM_MINIMIZEEND, EVENT_OBJECT_LOCATIONCHANGE];
@@ -109,14 +106,37 @@ public class WindowPlatformService : IWindowPlatformService, IDisposable
             _ => _isMoving
         };
 
-        var foregroundWindow = ForegroundWindowHandle = currentForeground;
-        Dispatcher.UIThread.Invoke(() =>
+        ForegroundWindowHandle = currentForeground;
+        QueueForegroundWindowChanged();
+    }
+
+    private void QueueForegroundWindowChanged()
+    {
+        lock (_hookLock)
         {
-            foreach (var handler in _changedEventHandlers)
-            {
-                handler.Invoke(this, new ForegroundWindowChangedEventArgs(foregroundWindow));
-            }
-        });
+            if (_changedEventHandlers is null || _pendingForegroundVersion.HasValue)
+                return;
+
+            // WinEvent callbacks can be delivered while Win32 is creating or destroying
+            // a window. Run rules and extension callbacks after returning to Win32.
+            var version = _foregroundSubscriptionVersion;
+            _pendingForegroundVersion = version;
+            Dispatcher.UIThread.Post(() => DispatchForegroundWindowChanged(version), DispatcherPriority.Input);
+        }
+    }
+
+    private void DispatchForegroundWindowChanged(int version)
+    {
+        EventHandler<ForegroundWindowChangedEventArgs>? handlers;
+        lock (_hookLock)
+        {
+            if (_pendingForegroundVersion != version)
+                return;
+
+            _pendingForegroundVersion = null;
+            handlers = _changedEventHandlers;
+        }
+        handlers?.Invoke(this, new ForegroundWindowChangedEventArgs(ForegroundWindowHandle));
     }
     
     public void SetWindowFeature(TopLevel toplevel, WindowFeatures features, bool state)
@@ -208,16 +228,28 @@ public class WindowPlatformService : IWindowPlatformService, IDisposable
 
     public void RegisterForegroundWindowChangedEvent(EventHandler<ForegroundWindowChangedEventArgs> handler)
     {
-        if (_hooks.Count <= 0 && !_hooksUnhooked)
+        lock (_hookLock)
         {
-            InitEventHook();
+            if (_hooksUnhooked)
+                return;
+            if (_hooks.Count == 0)
+                InitEventHook();
+            _changedEventHandlers += handler;
         }
-        _changedEventHandlers.Add(handler);
     }
 
     public void UnregisterForegroundWindowChangedEvent(EventHandler<ForegroundWindowChangedEventArgs> handler)
     {
-        _changedEventHandlers.Remove(handler);
+        lock (_hookLock)
+        {
+            _changedEventHandlers -= handler;
+            if (_changedEventHandlers is null)
+            {
+                // A posted callback from a suspended session must not reach its replacement.
+                _foregroundSubscriptionVersion++;
+                _pendingForegroundVersion = null;
+            }
+        }
     }
 
     public string GetWindowTitle(IntPtr handle)

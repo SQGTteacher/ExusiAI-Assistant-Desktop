@@ -18,7 +18,7 @@ namespace ExusiAI.Desktop;
 /// <summary>Exercises the packaged plugin in the real WPF process with isolated ClassIsland data.</summary>
 internal static partial class ClassIslandVerification
 {
-    internal static async Task RunAsync(string outputDirectory)
+    internal static async Task RunAsync(string outputDirectory, bool stress)
     {
         Directory.CreateDirectory(outputDirectory);
         var package = Path.Combine(AppContext.BaseDirectory, "packages", "exusiai.classisland");
@@ -200,9 +200,10 @@ internal static partial class ClassIslandVerification
             await Task.Run(host.Dispose);
             VerifyStopped(type, host, windows);
             host = null;
-            await RunLifecycleProcessAsync(outputDirectory);
+            await RunLifecycleProcessAsync(outputDirectory, stress);
+            var cycles = stress ? ExtendedLifecycleCycles : LifecycleCycles;
             File.WriteAllText(Path.Combine(outputDirectory, "result.txt"),
-                $"PASS: packaged ClassIsland rendered via {compositionMode} ({renderStatus}); settings opened and island hidden; transactional plugin install and retry verified; isolated SystemEvents 9 and nested plugin SDK identities verified; dormant disable and {LifecycleCycles} retained-Avalonia service-session cycles passed.");
+                $"PASS: packaged ClassIsland rendered via {compositionMode} ({renderStatus}); settings opened and island hidden; transactional plugin install and retry verified; isolated SystemEvents 9 and nested plugin SDK identities verified; dormant disable and {cycles} retained-Avalonia service-session cycles passed.");
         }
         finally
         {
@@ -211,19 +212,20 @@ internal static partial class ClassIslandVerification
         }
     }
 
-    internal static async Task RunLifecycleAsync(string outputDirectory, bool soak)
+    internal static async Task RunLifecycleAsync(string outputDirectory, bool extended, bool soak)
     {
         Directory.CreateDirectory(outputDirectory);
         if (soak && Directory.EnumerateFileSystemEntries(outputDirectory).Any())
             throw new IOException("Choose a new or empty output directory for the ClassIsland soak check.");
         var package = Path.Combine(AppContext.BaseDirectory, "packages", "exusiai.classisland");
-        await VerifyLifecycleAsync(package, outputDirectory, soak);
+        var cycles = extended ? ExtendedLifecycleCycles : LifecycleCycles;
+        await VerifyLifecycleAsync(package, outputDirectory, cycles, soak);
         if (soak)
             File.WriteAllText(Path.Combine(outputDirectory, "result.txt"),
-                $"PASS: {SoakCycles} ClassIsland lifecycle cycles and five minutes of visible and hidden idle checks.");
+                $"PASS: {cycles} ClassIsland lifecycle cycles and five minutes of visible and hidden idle checks.");
     }
 
-    private static async Task RunLifecycleProcessAsync(string outputDirectory)
+    private static async Task RunLifecycleProcessAsync(string outputDirectory, bool stress)
     {
         var executable = Environment.ProcessPath
             ?? throw new InvalidOperationException("Could not locate the ExusiAI executable for lifecycle verification.");
@@ -231,11 +233,12 @@ internal static partial class ClassIslandVerification
         {
             UseShellExecute = false
         };
-        startInfo.ArgumentList.Add("--verify-classisland-lifecycle");
+        startInfo.ArgumentList.Add(stress ? "--verify-classisland-lifecycle-stress" : "--verify-classisland-lifecycle");
         startInfo.ArgumentList.Add(outputDirectory);
         using var process = Process.Start(startInfo)
             ?? throw new InvalidOperationException("Could not start the isolated ClassIsland lifecycle verifier.");
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(150));
+        var timeoutSeconds = stress ? 240 : 150;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
         try
         {
             await process.WaitForExitAsync(timeout.Token);
@@ -243,13 +246,13 @@ internal static partial class ClassIslandVerification
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
             try { process.Kill(entireProcessTree: true); } catch { }
-            throw new TimeoutException("The isolated ClassIsland lifecycle verifier did not finish within 150 seconds.");
+            throw new TimeoutException($"The isolated ClassIsland lifecycle verifier (PID {process.Id}) did not finish within {timeoutSeconds} seconds.");
         }
         if (process.ExitCode != 0)
         {
             var failurePath = Path.Combine(outputDirectory, "failure.txt");
             var detail = File.Exists(failurePath) ? File.ReadAllText(failurePath) : "No failure report was produced.";
-            throw new InvalidOperationException($"The isolated ClassIsland lifecycle verifier exited with code {process.ExitCode}.{Environment.NewLine}{detail}");
+            throw new InvalidOperationException($"The isolated ClassIsland lifecycle verifier (PID {process.Id}) exited with 0x{process.ExitCode:X8} ({process.ExitCode}).{Environment.NewLine}{detail}");
         }
     }
 

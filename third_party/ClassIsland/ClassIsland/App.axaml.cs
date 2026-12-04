@@ -1253,6 +1253,8 @@ public partial class App : AppBase, IAppHost
         CurrentLifetime = ClassIsland.Core.Enums.ApplicationLifetime.Stopping;
         Logger?.LogInformation(shutdownAvalonia ? "正在停止应用" : "正在挂起内嵌应用服务");
         var host = IAppHost.Host;
+        if (EmbeddedOptions is not null && MainWindow is MainWindow mainWindow)
+            mainWindow.StopWindowCallbacks();
         if (shutdownAvalonia)
             EmbeddedFinalStopping?.Invoke(this, EventArgs.Empty);
         try

@@ -16,21 +16,20 @@ namespace ExusiAI.Desktop;
 internal static partial class ClassIslandVerification
 {
     private const int LifecycleCycles = 8;
-    private const int SoakCycles = 24;
+    private const int ExtendedLifecycleCycles = 24;
 
-    private static async Task VerifyLifecycleAsync(string package, string outputDirectory, bool soak)
+    private static async Task VerifyLifecycleAsync(string package, string outputDirectory, int cycles, bool soak)
     {
         const string id = "exusiai.classisland";
         var data = Path.Combine(outputDirectory, "LifecycleData");
         var report = Path.Combine(outputDirectory, "lifecycle.log");
         void Log(string message) => File.AppendAllText(report, $"{DateTimeOffset.UtcNow:O} {message}{Environment.NewLine}");
-        var cycles = soak ? SoakCycles : LifecycleCycles;
         var elapsed = Stopwatch.StartNew();
         using var process = Process.GetCurrentProcess();
         var metrics = Path.Combine(outputDirectory, "lifecycle-resources.csv");
         File.WriteAllText(metrics, "cycle,phase,elapsed_ms,operation_ms,private_bytes,working_set_bytes,handles,threads,user_objects,gdi_objects"
             + Environment.NewLine);
-        Log($"Windows {Environment.OSVersion.Version}, {RuntimeInformation.ProcessArchitecture}, {cycles} cycles.");
+        Log($"PID {Environment.ProcessId}, Windows {Environment.OSVersion.Version}, {RuntimeInformation.ProcessArchitecture}, {cycles} cycles.");
         void Sample(int cycle, string phase, double? operationMs = null)
         {
             process.Refresh();
@@ -159,6 +158,7 @@ internal static partial class ClassIslandVerification
                 {
                     lineProbe = VerifyLineVisibilityRouting(entryPoint);
                     lineSubscriptions = PrepareLineSubscriptions(entryPoint, main);
+                    VerifyWindowCallbackCleanupOnStopping(entryPoint, app, main);
                 }
                 if (cycle == 2 || cycle == cycles)
                     VerifyLegacyActionResolution(entryPoint, sessionActive: true);
@@ -179,10 +179,16 @@ internal static partial class ClassIslandVerification
             object? settingsSourceIcon = null;
             var effectHwnd = IntPtr.Zero;
             object? topmostTimer = null;
+            Task? settingsCallbackCleanup = null;
             NativeUi(hostType!, activeHost!, app =>
             {
                 VerifyNoNativeTrayIcon(entryPoint);
-                (sharedWindowIcon, settingsSourceIcon) = ReadWindowIcons(app, sharedWindowIcon);
+                var lifetime = Property(app, "DesktopLifetime")!;
+                var settingsWindow = ((IEnumerable)Property(lifetime, "Windows")!).Cast<object>()
+                    .Single(item => item.GetType().Name == "SettingsWindowNew");
+                (sharedWindowIcon, settingsSourceIcon) = ReadWindowIcons(app, settingsWindow, sharedWindowIcon);
+                if (cycle == 1)
+                    settingsCallbackCleanup = VerifySettingsCallbackCleanupOnClosed(settingsWindow);
                 if (ReadWin32IconHandle(settingsSourceIcon) == IntPtr.Zero)
                     throw new InvalidOperationException("ClassIsland settings have no native source icon.");
                 var main = app.GetType().GetProperty("MainWindow")!.GetValue(app)!;
@@ -212,11 +218,14 @@ internal static partial class ClassIslandVerification
             await Task.Delay(100);
             NativeUi(hostType!, activeHost!, _ => VerifyActiveSessionProbe(sessionProbe!));
             var oldShow = tray.Menus.Single().Commands.Single(command => command.Id == "show");
+            Log($"Cycle {cycle}: disabling with settings open.");
             phaseTimer.Restart();
             await Task.Run(() => runtime.SetEnabledAsync(id, false));
             var disableMs = phaseTimer.Elapsed.TotalMilliseconds;
             RequireState(PackageState.Disabled);
             VerifySuspended(hostType!, activeHost!, windows);
+            if (settingsCallbackCleanup is not null)
+                await settingsCallbackCleanup.WaitAsync(TimeSpan.FromSeconds(5));
             if (IsWindow(effectHwnd))
                 throw new InvalidOperationException("ClassIsland retained the unopened effects window after disabling.");
             if (topmostTimer is not null && IsTimerEnabled(topmostTimer))
@@ -225,6 +234,8 @@ internal static partial class ClassIslandVerification
                 throw new InvalidOperationException("ClassIsland settings retained a native source icon after closing.");
             Sample(cycle, "suspended");
             VerifySuspendedServices(entryPoint, exactTime, windowRule, platform);
+            if (cycle == 1)
+                await VerifyDeferredForegroundCallbacksAsync(hostType!, activeHost!, platform);
             await Task.Delay(650);
             NativeUi(hostType!, activeHost!, _ =>
             {
@@ -247,6 +258,10 @@ internal static partial class ClassIslandVerification
             Sample(cycle, "disabled", disableMs);
             Log($"PASS: cycle {cycle}; rendered {render}; stopped service host, cron workers, in-flight action and hang timer; completed async exit actions; rejected stale settings writes; merged plugin action menu; destroyed {windows.Length} windows; settings saved; page and tray removed.");
         }
+
+        await CollectClosedWindowsAsync();
+        Sample(cycles, "after_suspended_collection");
+        Log($"Closed main windows still tracked with Avalonia running: {closedMainWindows.Count(window => window.IsAlive)}/{closedMainWindows.Count}.");
 
         await runtime.SetEnabledAsync(id, true);
         RequireResumedHidden();
@@ -343,18 +358,20 @@ internal static partial class ClassIslandVerification
         RequireState(PackageState.Stopped);
         VerifyStopped(hostType!, activeHost!, finalWindows!);
         Sample(cycles, "stopped");
-        // Keep the normal lifecycle samples independent of forced collection.
-        await Task.Run(() =>
-        {
-            GC.Collect();
-            GC.WaitForPendingFinalizers();
-        });
+        await CollectClosedWindowsAsync();
         Sample(cycles, "after_finalizers");
         if (lineProbe.Length != 2 || lineProbe.Any(line => line.IsAlive))
             throw new InvalidOperationException("Closed ClassIsland line probes are still strongly referenced.");
         Log($"Closed main windows still tracked after collection: {closedMainWindows.Count(window => window.IsAlive)}/{closedMainWindows.Count}.");
         Log("PASS: isolated visibility events, action migration across sessions and final Avalonia shutdown.");
     }
+
+    private static Task CollectClosedWindowsAsync() => Task.Run(static () =>
+    {
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+    });
 
     private static void NativeUi(Type hostType, IDisposable host, Action<object> action)
     {
@@ -423,19 +440,16 @@ internal static partial class ClassIslandVerification
     private static Assembly SharedAssembly(Type entryPoint, string name) =>
         AssemblyLoadContext.GetLoadContext(entryPoint.Assembly)!.LoadFromAssemblyName(new AssemblyName(name));
 
-    private static (object MainIcon, object SettingsSourceIcon) ReadWindowIcons(object app, object? previousIcon)
+    private static (object MainIcon, object SettingsSourceIcon) ReadWindowIcons(object app, object settingsWindow, object? previousIcon)
     {
         var main = app.GetType().GetProperty("MainWindow")!.GetValue(app)!;
-        var lifetime = app.GetType().GetProperty("DesktopLifetime")!.GetValue(app)!;
-        var windows = (IEnumerable)lifetime.GetType().GetProperty("Windows")!.GetValue(lifetime)!;
-        var settings = windows.Cast<object>().Single(window => window.GetType().Name == "SettingsWindowNew");
         // FluentAvalonia's AppWindow.Icon is the title-bar image. Use the
         // underlying Avalonia Window property to check the native source.
         var iconProperty = main.GetType().GetProperty("Icon")!;
         var mainIcon = iconProperty.GetValue(main);
         if (mainIcon is null || (previousIcon is not null && !ReferenceEquals(mainIcon, previousIcon)))
             throw new InvalidOperationException("ClassIsland reallocated the information-island source icon.");
-        var settingsIcon = iconProperty.GetValue(settings)!;
+        var settingsIcon = iconProperty.GetValue(settingsWindow)!;
         var platformIcon = settingsIcon.GetType().GetProperty("PlatformImpl", BindingFlags.Instance | BindingFlags.NonPublic)!
             .GetValue(settingsIcon)!;
         var nativeIcon = platformIcon.GetType().GetField("_bigIcon", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -470,9 +484,88 @@ internal static partial class ClassIslandVerification
 
     private static int CountPlatformHandlers(object platform)
     {
-        var handlers = (ICollection)platform.GetType()
-            .GetField("_changedEventHandlers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(platform)!;
-        return handlers.Count;
+        var handlers = (Delegate?)platform.GetType()
+            .GetField("_changedEventHandlers", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(platform);
+        return handlers?.GetInvocationList().Length ?? 0;
+    }
+
+    private static void VerifyWindowCallbackCleanupOnStopping(Type entryPoint, object app, object main)
+    {
+        var platformSettings = Property(app, "PlatformSettings")!;
+        var window = SharedAssembly(entryPoint, "Avalonia.Controls").GetType("Avalonia.Controls.Window", true)!;
+        var implementation = window.GetProperty("PlatformImpl",
+            BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)!.GetValue(main)!;
+        bool HasWindowHook() => Property(implementation, "WndProcHookCallback") is Delegate hooks &&
+            hooks.GetInvocationList().Any(hook => ReferenceEquals(hook.Target, main));
+        if (!HasHandlerTarget(platformSettings, "ColorValuesChanged", main) || !HasWindowHook())
+            throw new InvalidOperationException("The active ClassIsland window did not register its native callbacks.");
+
+        EventHandler verify = (_, _) =>
+        {
+            if (HasHandlerTarget(platformSettings, "ColorValuesChanged", main) || HasWindowHook())
+                throw new InvalidOperationException("ClassIsland kept native callbacks during session shutdown.");
+        };
+        app.GetType().GetEvent("AppStopping")!.AddEventHandler(app, verify);
+    }
+
+    private static Task VerifySettingsCallbackCleanupOnClosed(object window)
+    {
+        var subscription = window.GetType().GetField("_debugOptionsSubscription", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        if (subscription.GetValue(window) is null)
+            throw new InvalidOperationException("The active ClassIsland settings window did not observe debug options.");
+
+        var settings = Property(Property(window, "SettingsService")!, "Settings")!;
+        var viewModel = Property(window, "ViewModel")!;
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        EventHandler verify = (_, _) =>
+        {
+            if (subscription.GetValue(window) is not null || HasHandlerTarget(settings, "PropertyChanged", window) ||
+                HasHandlerTarget(viewModel, "PropertyChanged", window))
+                closed.TrySetException(new InvalidOperationException("ClassIsland retained settings window callbacks after closing."));
+            else
+                closed.TrySetResult();
+        };
+        window.GetType().GetEvent("Closed")!.AddEventHandler(window, verify);
+        return closed.Task;
+    }
+
+    private static async Task VerifyDeferredForegroundCallbacksAsync(Type hostType, IDisposable host, object platform)
+    {
+        var type = platform.GetType();
+        var register = type.GetMethod("RegisterForegroundWindowChangedEvent")!;
+        var unregister = type.GetMethod("UnregisterForegroundWindowChangedEvent")!;
+        var queue = type.GetMethod("QueueForegroundWindowChanged", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var handlerType = register.GetParameters()[0].ParameterType;
+        var staleCalls = 0;
+        var delivered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Delegate CreateHandler(Action<object?, object> handler) => handler.Method.CreateDelegate(handlerType, handler.Target);
+
+        var retired = CreateHandler((_, _) => staleCalls++);
+        var current = CreateHandler((_, _) => delivered.TrySetResult());
+        try
+        {
+            NativeUi(hostType, host, _ =>
+            {
+                register.Invoke(platform, [retired]);
+                queue.Invoke(platform, null);
+                unregister.Invoke(platform, [retired]);
+                register.Invoke(platform, [current]);
+                queue.Invoke(platform, null);
+                if (staleCalls != 0 || delivered.Task.IsCompleted)
+                    throw new InvalidOperationException("ClassIsland invoked a foreground subscriber inside the native callback.");
+            });
+            await delivered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (staleCalls != 0)
+                throw new InvalidOperationException("ClassIsland delivered a foreground callback to a retired session.");
+        }
+        finally
+        {
+            NativeUi(hostType, host, _ =>
+            {
+                unregister.Invoke(platform, [retired]);
+                unregister.Invoke(platform, [current]);
+            });
+        }
     }
 
     private static void VerifySuspendedServices(Type entryPoint, object exactTime, object windowRule, object platform)

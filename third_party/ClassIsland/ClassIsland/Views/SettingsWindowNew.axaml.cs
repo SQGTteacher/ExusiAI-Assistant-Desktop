@@ -89,6 +89,8 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     private bool _isFirstNavigated = false;
 
     private readonly Dictionary<string, SettingsPageBase?> _cachedPages = new();
+    private IDisposable? _debugOptionsSubscription;
+    private bool _closed;
     
     public static readonly FuncValueConverter<object?, double> ControlToWidthConverter = new(x =>
     {
@@ -113,7 +115,6 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         DiagnosticService = diagnosticService;
         HangService = hangService;
         SettingsService = settingsService;
-        SettingsService.Settings.PropertyChanged += SettingsOnPropertyChanged;
         InitializeComponent();
         // SplashScreen = new EmptySplashScreen();
 
@@ -128,7 +129,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         }
 
         BuildNavigationMenuItems();
-        SettingsService.Settings
+        _debugOptionsSubscription = SettingsService.Settings
             .ObservableForProperty(x => x.IsDebugOptionsEnabled)
             .Subscribe(_ => BuildNavigationMenuItems());
 
@@ -234,9 +235,14 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         await CoreNavigate(ViewModel.SelectedPageInfo);
     }
 
-    private void SettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    protected override void OnClosed(EventArgs e)
     {
-        
+        _closed = true;
+        _debugOptionsSubscription?.Dispose();
+        _debugOptionsSubscription = null;
+        ViewModel.PropertyChanged -= ViewModelOnPropertyChanged;
+        _cachedPages.Clear();
+        base.OnClosed(e);
     }
 
     protected override async void OnOpened(EventArgs e)
@@ -249,6 +255,8 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
         var page = SettingsWindowRegistryService.Registered.FirstOrDefault(x => x.Id == LaunchSettingsPage);
         ViewModel.IsRendered = true;
         await CoreNavigate(page);
+        if (_closed)
+            return;
         ViewModel.IsCoverVisible = false;
         _isFirstNavigated = true;
         // await CoreNavigate(ViewModel.SelectedPageInfo);
@@ -263,9 +271,10 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     {
         if (ViewModel.EchoCaveTextsAll.Count <= 0)
         {
-            var stream = AssetLoader.Open(new Uri("avares://ClassIsland/Assets/Tellings.txt"));
-
-            var sayings = await new StreamReader(stream).ReadToEndAsync();
+            using var reader = new StreamReader(AssetLoader.Open(new Uri("avares://ClassIsland/Assets/Tellings.txt")));
+            var sayings = await reader.ReadToEndAsync();
+            if (_closed)
+                return;
             ViewModel.EchoCaveTextsAll = [..sayings.Split(Environment.NewLine)];
         }
         if (ViewModel.EchoCaveTexts.Count <= 0)
@@ -336,7 +345,7 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
     private async Task CoreNavigate(SettingsPageInfo? info, Uri? uri = null)
     {
         Logger.LogTrace("pre-开始导航");
-        if (info == null || Equals(info, ViewModel.SelectedPageInfo))
+        if (_closed || info == null || Equals(info, ViewModel.SelectedPageInfo))
         {
             return;
         }
@@ -374,6 +383,12 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
             if (SettingsService.Settings.ShowEchoCaveWhenSettingsPageLoading)
             {
                 await UpdateEchoCaveAsync();
+                if (_closed)
+                {
+                    spanLoadPhase1.Finish(SpanStatus.Cancelled);
+                    transaction.Finish(SpanStatus.Cancelled);
+                    return;
+                }
             }
             
             HangService.AssumeHang();
@@ -457,9 +472,12 @@ public partial class SettingsWindowNew : MyWindow, INavigationPageFactory
 
     public async void Open()
     {
+        if (_closed)
+            return;
+
         if (!IsOpened)
         {
-            if (!await ManagementService.AuthorizeByLevel(ManagementService.CredentialConfig.EditSettingsAuthorizeLevel))
+            if (!await ManagementService.AuthorizeByLevel(ManagementService.CredentialConfig.EditSettingsAuthorizeLevel) || _closed)
             {
                 return;
             }
