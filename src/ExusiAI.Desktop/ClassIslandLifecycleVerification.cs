@@ -177,7 +177,9 @@ internal static partial class ClassIslandVerification
             await Command("hide");
             if (soak && cycle == cycles)
                 await ObserveIdleAsync(cycle, window, visible: false);
+            Log($"Cycle {cycle}: opening settings with the island hidden.");
             await Command("settings");
+            Log($"Cycle {cycle}: settings command returned.");
             if (IsWindowVisible(window) || Read("IsVisible") is not false)
                 throw new InvalidOperationException($"Cycle {cycle}: settings revealed a hidden island.");
             var windows = await GetNativeWindowsAsync(hostType!, activeHost!);

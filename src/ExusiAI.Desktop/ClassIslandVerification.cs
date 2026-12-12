@@ -219,7 +219,27 @@ internal static partial class ClassIslandVerification
             throw new IOException("Choose a new or empty output directory for the ClassIsland soak check.");
         var package = Path.Combine(AppContext.BaseDirectory, "packages", "exusiai.classisland");
         var cycles = extended ? ExtendedLifecycleCycles : LifecycleCycles;
-        await VerifyLifecycleAsync(package, outputDirectory, cycles, soak);
+        // A callback on another thread can terminate the process before WPF
+        // writes failure.txt. Record the exception without handling it.
+        UnhandledExceptionEventHandler recordUnhandledException = (_, args) =>
+        {
+            try
+            {
+                File.AppendAllText(Path.Combine(outputDirectory, "unhandled-exception.log"),
+                    $"{DateTimeOffset.UtcNow:O} PID {Environment.ProcessId}, terminating={args.IsTerminating}{Environment.NewLine}{args.ExceptionObject}{Environment.NewLine}");
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        };
+        AppDomain.CurrentDomain.UnhandledException += recordUnhandledException;
+        try
+        {
+            await VerifyLifecycleAsync(package, outputDirectory, cycles, soak);
+        }
+        finally
+        {
+            AppDomain.CurrentDomain.UnhandledException -= recordUnhandledException;
+        }
         if (soak)
             File.WriteAllText(Path.Combine(outputDirectory, "result.txt"),
                 $"PASS: {cycles} ClassIsland lifecycle cycles and five minutes of visible and hidden idle checks.");

@@ -21,6 +21,10 @@ on:
         description: 'Publish the configured developer beta after validation (main only)'
         type: boolean
         default: false
+      classisland_soak:
+        description: 'Also run the ClassIsland lifecycle and idle soak on the Windows self-contained build'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -166,8 +170,29 @@ jobs:
             artifacts/classisland-publish/lifecycle.log
             artifacts/classisland-publish/failure.txt
             artifacts/classisland-publish/result.txt
+            artifacts/classisland-publish/unhandled-exception.log
             artifacts/classisland-publish/windows-crash.log
             artifacts/classisland-publish/*.dmp
+          if-no-files-found: ignore
+      - name: Run ClassIsland lifecycle and idle soak
+        if: github.event_name == 'workflow_dispatch' && inputs.classisland_soak
+        shell: pwsh
+        run: |
+          $app = Join-Path $env:RUNNER_TEMP 'exusiai-publish/ExusiAI.Desktop.exe'
+          $output = Join-Path $PWD 'artifacts/classisland-soak'
+          ./.github/scripts/verify_classisland.ps1 -App $app -Output $output -Soak
+      - uses: actions/upload-artifact@v4
+        if: always() && github.event_name == 'workflow_dispatch' && inputs.classisland_soak
+        with:
+          name: classisland-soak
+          path: |
+            artifacts/classisland-soak/lifecycle-resources.csv
+            artifacts/classisland-soak/lifecycle.log
+            artifacts/classisland-soak/failure.txt
+            artifacts/classisland-soak/result.txt
+            artifacts/classisland-soak/unhandled-exception.log
+            artifacts/classisland-soak/windows-crash.log
+            artifacts/classisland-soak/*.dmp
           if-no-files-found: ignore
       - name: Package validated developer beta
         if: steps.release_request.outputs.enabled == 'true'

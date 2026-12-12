@@ -59,6 +59,8 @@ Start-Process .\ExusiAI.Desktop.exe -ArgumentList '--verify-classisland-soak', '
 
 长测在一个 ExusiAI 进程内执行 24 轮启停。最后一轮分别保持显示和隐藏 2 分 30 秒，每 30 秒采样并检查原生窗口和宿主状态是否一致。退出码为 0 且生成 `result.txt` 表示通过。失败时查看 `failure.txt` 和保留的采样记录。
 
+也可以在 GitHub Actions 手动运行 `CI` 时勾选 `classisland_soak`，让 Windows 运行器用同一次构建的自包含包追加这项长测。`classisland-soak` 工件保留生命周期日志和资源采样，以及可用的 `unhandled-exception.log`、Windows 应用程序事件和 WER 小型转储。日志记录打开设置前和命令返回后的时间点，便于区分设置窗口创建和后续停用阶段。
+
 `lifecycle-resources.csv` 记录进程私有内存、工作集、线程、句柄、USER 和 GDI 对象数。启动耗时从发出启用指令计至确认信息岛可见，停用耗时计至插件运行时返回。对比预热后各轮的 `disabled` 样本可观察持续增长。结合 `resumed_hidden`、`visible`、`rendered`、`settings_open` 和 `suspended` 可缩小分配发生的阶段。CSV 采样包含整个测试进程的资源，且不会触发强制 GC。CI 分别上传框架依赖构建和自包含包的基线。
 
 课堂设备验收还应单独记录以下结果：

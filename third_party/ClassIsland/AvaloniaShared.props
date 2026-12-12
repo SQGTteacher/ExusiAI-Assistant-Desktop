@@ -1,6 +1,8 @@
 <Project>
     <PropertyGroup>
         <AvaloniaVersion>11.3.17</AvaloniaVersion>
+        <!-- Keep symbols while avoiding Fody's native Windows PDB writer. -->
+        <DebugType>portable</DebugType>
     </PropertyGroup>
     <ItemGroup>
         <AvaloniaResource Remove="**\*.xaml"/>
