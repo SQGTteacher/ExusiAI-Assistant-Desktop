@@ -1,14 +1,18 @@
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Standard')]
 param(
     [Parameter(Mandatory)][string] $App,
     [Parameter(Mandatory)][string] $Output,
-    [switch] $Stress
+    [Parameter(ParameterSetName = 'Stress')][switch] $Stress,
+    [Parameter(ParameterSetName = 'Soak')][switch] $Soak
 )
 
 $ErrorActionPreference = 'Stop'
 $appPath = (Resolve-Path -LiteralPath $App).Path
 $outputPath = [IO.Path]::GetFullPath($Output)
 $null = New-Item -ItemType Directory -Path $outputPath -Force
+if (Get-ChildItem -LiteralPath $outputPath -Force | Select-Object -First 1) {
+    throw 'Choose a new or empty output directory for ClassIsland verification.'
+}
 $name = Split-Path -Leaf $appPath
 $dumpKey = "HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps\$name"
 $createdDumpKey = $false
@@ -27,8 +31,15 @@ try {
             Write-Warning "Could not enable ClassIsland crash dumps. $_"
         }
     }
-    $mode = if ($Stress) { '--verify-classisland-stress' } else { '--verify-classisland' }
-    $timeout = if ($Stress) { 300000 } else { 180000 }
+    $mode = '--verify-classisland'
+    $timeout = 180000
+    if ($Soak) {
+        $mode = '--verify-classisland-soak'
+        $timeout = 600000
+    } elseif ($Stress) {
+        $mode = '--verify-classisland-stress'
+        $timeout = 300000
+    }
     $process = Start-Process -FilePath $appPath -ArgumentList @($mode, "`"$outputPath`"") -PassThru
     if (!$process.WaitForExit($timeout)) {
         if (!$process.HasExited) {
