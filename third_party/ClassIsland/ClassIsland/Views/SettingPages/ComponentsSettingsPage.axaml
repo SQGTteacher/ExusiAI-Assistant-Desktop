@@ -6,6 +6,7 @@
                   xmlns:ci="http://classisland.tech/schemas/xaml/core"
                   xmlns:registry="clr-namespace:ClassIsland.Core.Services.Registry;assembly=ClassIsland.Core"
                   xmlns:components="clr-namespace:ClassIsland.Core.Models.Components;assembly=ClassIsland.Core"
+                  xmlns:behaviors="using:ClassIsland.Behaviors"
                   xmlns:controls="clr-namespace:FluentAvalonia.UI.Controls;assembly=FluentAvalonia"
                   xmlns:converters="clr-namespace:ClassIsland.Converters"
                   xmlns:settingsPages="clr-namespace:ClassIsland.ViewModels.SettingsPages"
@@ -236,7 +237,7 @@
                                  Classes="component-listBox">
                             <Interaction.Behaviors>
                                 <BehaviorCollection>
-                                    <ManagedContextDropBehavior 
+                                    <behaviors:SessionManagedContextDropBehavior
                                         Handler="{Binding $parent[settingPages:ComponentsSettingsPage].ViewModel.DropHandler}"
                                         Context="{Binding Children}"/>
                                 </BehaviorCollection>
@@ -331,7 +332,7 @@
                              SelectionChanged="SelectorComponentsChildren_OnSelectionChanged">
                         <Interaction.Behaviors>
                             <BehaviorCollection>
-                                <ManagedContextDropBehavior Handler="{Binding $parent[settingPages:ComponentsSettingsPage].ViewModel.DropHandler}"
+                                <behaviors:SessionManagedContextDropBehavior Handler="{Binding $parent[settingPages:ComponentsSettingsPage].ViewModel.DropHandler}"
                                                      Context="{Binding ViewModel.SelectedComponentContainerChildren}"/>
                             </BehaviorCollection>
                         </Interaction.Behaviors>

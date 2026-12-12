@@ -115,6 +115,7 @@ internal static partial class ClassIslandVerification
         object? sharedWindowIcon = null;
         WeakReference[] lineProbe = [];
         var closedMainWindows = new List<WeakReference>();
+        object? firstSessionSettings = null;
         IntPtr[]? finalWindows = null;
         for (var cycle = 1; cycle <= cycles; cycle++)
         {
@@ -153,16 +154,21 @@ internal static partial class ClassIslandVerification
             NativeUi(hostType!, activeHost!, app =>
             {
                 var main = Property(app, "MainWindow")!;
+                var settings = Property(app, "Settings")!;
                 closedMainWindows.Add(new WeakReference(main));
+                if (CountHandlerTargets(settings, "PropertyChanged", app) != 1)
+                    throw new InvalidOperationException($"Cycle {cycle}: visibility settings must notify the host exactly once.");
                 if (cycle == 1)
                 {
+                    firstSessionSettings = settings;
                     lineProbe = VerifyLineVisibilityRouting(entryPoint);
                     lineSubscriptions = PrepareLineSubscriptions(entryPoint, main);
                     VerifyWindowCallbackCleanupOnStopping(entryPoint, app, main);
                 }
+                if (cycle == 2)
+                    VerifyRetiredVisibilitySettings(app, firstSessionSettings!);
                 if (cycle == 2 || cycle == cycles)
                     VerifyLegacyActionResolution(entryPoint, sessionActive: true);
-                var settings = app.GetType().GetProperty("Settings")!.GetValue(app)!;
                 var marker = settings.GetType().GetProperty("IsSplashEnabled")!;
                 if (cycle > 1 && (bool)marker.GetValue(settings)! != ((cycle - 1) % 2 == 0))
                     throw new InvalidOperationException($"Cycle {cycle}: native settings were not reloaded.");
@@ -259,9 +265,9 @@ internal static partial class ClassIslandVerification
             Log($"PASS: cycle {cycle}; rendered {render}; stopped service host, cron workers, in-flight action and hang timer; completed async exit actions; rejected stale settings writes; merged plugin action menu; destroyed {windows.Length} windows; settings saved; page and tray removed.");
         }
 
-        await CollectClosedWindowsAsync();
+        await VerifyClosedMainWindowsCollectedAsync(closedMainWindows);
         Sample(cycles, "after_suspended_collection");
-        Log($"Closed main windows still tracked with Avalonia running: {closedMainWindows.Count(window => window.IsAlive)}/{closedMainWindows.Count}.");
+        Log($"PASS: reclaimed {closedMainWindows.Count} closed main windows with Avalonia running and old settings retained.");
 
         await runtime.SetEnabledAsync(id, true);
         RequireResumedHidden();
@@ -362,8 +368,44 @@ internal static partial class ClassIslandVerification
         Sample(cycles, "after_finalizers");
         if (lineProbe.Length != 2 || lineProbe.Any(line => line.IsAlive))
             throw new InvalidOperationException("Closed ClassIsland line probes are still strongly referenced.");
-        Log($"Closed main windows still tracked after collection: {closedMainWindows.Count(window => window.IsAlive)}/{closedMainWindows.Count}.");
+        GC.KeepAlive(firstSessionSettings);
         Log("PASS: isolated visibility events, action migration across sessions and final Avalonia shutdown.");
+    }
+
+    private static async Task VerifyClosedMainWindowsCollectedAsync(List<WeakReference> windows)
+    {
+        // Avalonia can still hold a just-closed window while the zoom indicator's
+        // one-shot timer finishes. Leave the dispatcher unblocked during this check.
+        var timeout = Stopwatch.StartNew();
+        do
+        {
+            await CollectClosedWindowsAsync();
+            if (!windows.Any(window => window.IsAlive))
+                return;
+            await Task.Delay(250);
+        } while (timeout.Elapsed < TimeSpan.FromSeconds(8));
+        var retainedCycles = windows.Select((window, index) => window.IsAlive ? index + 1 : 0).Where(cycle => cycle != 0);
+        throw new InvalidOperationException($"ClassIsland retained closed main windows from cycles {string.Join(", ", retainedCycles)}.");
+    }
+
+    private static void VerifyRetiredVisibilitySettings(object app, object settings)
+    {
+        var visibilityChanged = app.GetType().GetEvent("EmbeddedVisibilityChanged")!;
+        var notifications = 0;
+        EventHandler handler = (_, _) => notifications++;
+        visibilityChanged.AddEventHandler(app, handler);
+        var previous = (bool)Property(settings, "IsMainWindowVisible")!;
+        try
+        {
+            SetProperty(settings, "IsMainWindowVisible", !previous);
+        }
+        finally
+        {
+            visibilityChanged.RemoveEventHandler(app, handler);
+            SetProperty(settings, "IsMainWindowVisible", previous);
+        }
+        if (notifications != 0 || HasHandlerTarget(settings, "PropertyChanged", app))
+            throw new InvalidOperationException("Retired ClassIsland settings still notify the host.");
     }
 
     private static Task CollectClosedWindowsAsync() => Task.Run(static () =>

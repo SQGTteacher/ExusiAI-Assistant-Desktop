@@ -1,6 +1,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -96,6 +97,7 @@ public partial class App : AppBase, IAppHost
     private IReadOnlyList<ServiceDescriptor>? _embeddedServiceDescriptors;
     private EventHandler? _embeddedPersistentAppStarted;
     private EventHandler? _embeddedPersistentAppStopping;
+    private Settings? _embeddedVisibilitySettings;
 
     public int EmbeddedServiceGeneration { get; private set; }
     public bool IsEmbeddedServiceHostActive => IAppHost.Host is not null;
@@ -914,16 +916,9 @@ public partial class App : AppBase, IAppHost
         MainWindow = mw;
         if (EmbeddedOptions is not null)
         {
-            Settings.PropertyChanged += (_, change) =>
-            {
-                if (change.PropertyName == nameof(Settings.IsMainWindowVisible))
-                    EmbeddedVisibilityChanged?.Invoke(this, EventArgs.Empty);
-            };
-            mw.PropertyChanged += (_, change) =>
-            {
-                if (change.Property == Window.IsVisibleProperty)
-                    EmbeddedVisibilityChanged?.Invoke(this, EventArgs.Empty);
-            };
+            _embeddedVisibilitySettings = Settings;
+            _embeddedVisibilitySettings.PropertyChanged += EmbeddedSettingsOnPropertyChanged;
+            mw.PropertyChanged += EmbeddedWindowOnPropertyChanged;
         }
         mw.StartupCompleted += (o, args) =>
         {
@@ -1253,8 +1248,19 @@ public partial class App : AppBase, IAppHost
         CurrentLifetime = ClassIsland.Core.Enums.ApplicationLifetime.Stopping;
         Logger?.LogInformation(shutdownAvalonia ? "正在停止应用" : "正在挂起内嵌应用服务");
         var host = IAppHost.Host;
-        if (EmbeddedOptions is not null && MainWindow is MainWindow mainWindow)
-            mainWindow.StopWindowCallbacks();
+        if (EmbeddedOptions is not null)
+        {
+            // Settings can outlive the service host while a request completes.
+            var observedSettings = _embeddedVisibilitySettings;
+            _embeddedVisibilitySettings = null;
+            if (observedSettings is not null)
+                observedSettings.PropertyChanged -= EmbeddedSettingsOnPropertyChanged;
+            if (MainWindow is MainWindow mainWindow)
+            {
+                mainWindow.PropertyChanged -= EmbeddedWindowOnPropertyChanged;
+                mainWindow.StopWindowCallbacks();
+            }
+        }
         if (shutdownAvalonia)
             EmbeddedFinalStopping?.Invoke(this, EventArgs.Empty);
         try
@@ -1373,6 +1379,18 @@ public partial class App : AppBase, IAppHost
                     throw new InvalidOperationException("The embedded ClassIsland service session did not stop cleanly.", lifecycleFailure);
             }
         }
+    }
+
+    private void EmbeddedSettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs change)
+    {
+        if (ReferenceEquals(sender, _embeddedVisibilitySettings) && change.PropertyName == nameof(Settings.IsMainWindowVisible))
+            EmbeddedVisibilityChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void EmbeddedWindowOnPropertyChanged(object? sender, AvaloniaPropertyChangedEventArgs change)
+    {
+        if (change.Property == Window.IsVisibleProperty)
+            EmbeddedVisibilityChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // 2.0 不再发布资源裁剪版本，此方法恒返回 false
