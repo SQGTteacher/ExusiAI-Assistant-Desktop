@@ -13,6 +13,7 @@ using ClassIsland.Core.Abstractions.Services;
 using ClassIsland.Core.Abstractions.Services.Management;
 using ClassIsland.Core.Models.Components;
 using ClassIsland.Core.Services.Registry;
+using ClassIsland.Models;
 using ClassIsland.Shared;
 using ClassIsland.Shared.Helpers;
 using CommunityToolkit.Mvvm.ComponentModel;
@@ -23,12 +24,13 @@ namespace ClassIsland.Services;
 
 using ComponentSettingsList = ObservableCollection<ComponentSettings>;
 
-public class ComponentsService : ObservableRecipient, IComponentsService
+public class ComponentsService : ObservableRecipient, IComponentsService, IDisposable
 {
     public static readonly string ComponentSettingsPath = Path.Combine(CommonDirectories.AppConfigPath, "ComponentLayouts/");
 
     private ComponentProfile _currentComponents = new();
     private IReadOnlyList<string> _componentConfigs = new List<string>();
+    private readonly Settings _observedSettings;
 
     public static ComponentProfile DefaultComponentProfile { get; } = new()
     {
@@ -68,7 +70,7 @@ public class ComponentsService : ObservableRecipient, IComponentsService
         SettingsService = settingsService;
         Logger = logger;
         ManagementService = managementService;
-        SettingsService.Settings.PropertyChanged += SettingsOnPropertyChanged;
+        _observedSettings = SettingsService.Settings;
 
         if (!Directory.Exists(ComponentSettingsPath))
         {
@@ -78,6 +80,12 @@ public class ComponentsService : ObservableRecipient, IComponentsService
         RefreshConfigs();
         LoadConfig();
         RefreshConfigs();
+        _observedSettings.PropertyChanged += SettingsOnPropertyChanged;
+    }
+
+    public void Dispose()
+    {
+        _observedSettings.PropertyChanged -= SettingsOnPropertyChanged;
     }
 
     private void SettingsOnPropertyChanged(object? sender, PropertyChangedEventArgs e)
