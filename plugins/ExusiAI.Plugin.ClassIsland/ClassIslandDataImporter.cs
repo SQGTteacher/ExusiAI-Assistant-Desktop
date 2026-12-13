@@ -10,7 +10,7 @@ internal static class ClassIslandDataImporter
 
     internal static IReadOnlyList<string> ListBackups(string dataDirectory)
     {
-        var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)))?.FullName;
+        var parent = Directory.GetParent(NormalizeDirectory(dataDirectory))?.FullName;
         if (parent is null || !Directory.Exists(parent)) return [];
         return Directory.EnumerateDirectories(parent, "ClassIsland-before-import-*")
             .Concat(Directory.EnumerateDirectories(parent, "ClassIsland-backup-*"))
@@ -30,14 +30,11 @@ internal static class ClassIslandDataImporter
     private static async Task<string> Import(string sourceDirectory, string dataDirectory,
         Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken)
     {
-        var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sourceDirectory));
-        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
+        var source = NormalizeDirectory(sourceDirectory);
+        var destination = NormalizeDirectory(dataDirectory);
         if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("请选择原版 ClassIsland 的 Data 文件夹。");
-        var sourcePrefix = source.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var destinationPrefix = destination.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        if (destination.StartsWith(sourcePrefix, StringComparison.OrdinalIgnoreCase) ||
-            source.StartsWith(destinationPrefix, StringComparison.OrdinalIgnoreCase))
+        if (IsInDirectory(destination, source) || IsInDirectory(source, destination))
             throw new ArgumentException("原版目录与 ExusiAI 数据目录不能互相包含。");
         if (Directory.Exists(destination) &&
             (File.GetAttributes(destination) & FileAttributes.ReparsePoint) != 0)
@@ -106,30 +103,79 @@ internal static class ClassIslandDataImporter
     }
 
     internal static Task<string> CreateBackupAsync(string dataDirectory, CancellationToken cancellationToken) =>
+        Task.Run(() => SaveLocalBackup(NormalizeDirectory(dataDirectory), dataDirectory,
+            "ClassIsland-backup-", cancellationToken), cancellationToken);
+
+    internal static Task<string> AddExternalBackupAsync(string sourceDirectory, string dataDirectory,
+        CancellationToken cancellationToken) =>
         Task.Run(() =>
         {
-            var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
-            if (!File.Exists(Path.Combine(source, "Settings.json")))
-                throw new InvalidDataException("尚无可备份的 ClassIsland 设置。");
-            if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException("数据目录是链接，备份已取消。");
-            var parent = Directory.GetParent(source)!.FullName;
-            var token = Guid.NewGuid().ToString("N");
-            var staging = Path.Combine(parent, "ClassIsland-staging-" + token);
-            var backup = Path.Combine(parent, $"ClassIsland-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{token}");
-            Directory.CreateDirectory(staging);
-            try
-            {
-                StageData(source, staging, cancellationToken);
-                cancellationToken.ThrowIfCancellationRequested();
-                Directory.Move(staging, backup);
-                return backup;
-            }
-            finally
-            {
-                if (Directory.Exists(staging)) Directory.Delete(staging, true);
-            }
+            var source = NormalizeDirectory(sourceDirectory);
+            var data = NormalizeDirectory(dataDirectory);
+            if (IsInDirectory(source, data) || IsInDirectory(data, source))
+                throw new ArgumentException("请选择独立的 ClassIsland 备份文件夹。");
+
+            return SaveLocalBackup(source, data, "ClassIsland-backup-imported-", cancellationToken);
         }, cancellationToken);
+
+    internal static Task<string> ExportBackupAsync(string backupDirectory, string dataDirectory, string targetDirectory,
+        CancellationToken cancellationToken) =>
+        Task.Run(() =>
+        {
+            var source = NormalizeDirectory(backupDirectory);
+            var target = NormalizeDirectory(targetDirectory);
+            var localBackups = ListBackups(dataDirectory);
+            if (!localBackups.Contains(source, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("所选备份已不可用，请刷新备份列表。");
+            if (IsInDirectory(target, NormalizeDirectory(dataDirectory)) ||
+                localBackups.Any(backup => IsInDirectory(target, backup)))
+                throw new ArgumentException("请选择数据和备份目录之外的导出位置。");
+
+            var exported = Path.Combine(target, Path.GetFileName(source));
+            if (Directory.Exists(exported) || File.Exists(exported))
+                throw new IOException("导出位置已有同名备份，请选择其他文件夹。");
+
+            return SaveSnapshot(source, exported, cancellationToken);
+        }, cancellationToken);
+
+    private static string SaveLocalBackup(string source, string dataDirectory, string prefix,
+        CancellationToken cancellationToken)
+    {
+        var parent = Directory.GetParent(NormalizeDirectory(dataDirectory))?.FullName
+            ?? throw new InvalidOperationException("数据目录无有效父目录。");
+        var backup = Path.Combine(parent, $"{prefix}{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
+        return SaveSnapshot(source, backup, cancellationToken);
+    }
+
+    private static string SaveSnapshot(string source, string backup, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!File.Exists(Path.Combine(source, "Settings.json")))
+            throw new InvalidDataException("所选目录缺少 ClassIsland 的 Settings.json。");
+        if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException("所选数据目录是链接。");
+
+        var staging = Path.Combine(Path.GetDirectoryName(backup)!, "ClassIsland-staging-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(staging);
+        try
+        {
+            StageData(source, staging, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            Directory.Move(staging, backup);
+            return backup;
+        }
+        finally
+        {
+            if (Directory.Exists(staging)) Directory.Delete(staging, true);
+        }
+    }
+
+    private static string NormalizeDirectory(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+    private static bool IsInDirectory(string path, string directory) =>
+        string.Equals(path, directory, StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWith(directory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
+            StringComparison.OrdinalIgnoreCase);
 
     private static void StageData(string source, string staging, CancellationToken cancellationToken)
     {
@@ -140,11 +186,11 @@ internal static class ClassIslandDataImporter
             var stagedPath = Path.Combine(staging, name);
             if ((File.Exists(sourcePath) || Directory.Exists(sourcePath)) &&
                 (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException($"数据目录包含链接，导入已取消：{sourcePath}");
+                throw new InvalidDataException($"数据目录包含链接：{sourcePath}");
             if (File.Exists(sourcePath))
             {
                 if (name != "Settings.json")
-                    throw new InvalidDataException($"导入数据中的 {name} 必须是文件夹。");
+                    throw new InvalidDataException($"数据中的 {name} 必须是文件夹。");
                 CopyFile(sourcePath, stagedPath, cancellationToken);
             }
             else if (Directory.Exists(sourcePath)) CopyDirectory(sourcePath, stagedPath, cancellationToken);
@@ -161,7 +207,7 @@ internal static class ClassIslandDataImporter
         {
             cancellationToken.ThrowIfCancellationRequested();
             if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException($"数据目录包含链接，导入已取消：{entry}");
+                throw new InvalidDataException($"数据目录包含链接：{entry}");
             var destination = Path.Combine(target, Path.GetFileName(entry));
             if (Directory.Exists(entry)) CopyDirectory(entry, destination, cancellationToken);
             else CopyFile(entry, destination, cancellationToken);

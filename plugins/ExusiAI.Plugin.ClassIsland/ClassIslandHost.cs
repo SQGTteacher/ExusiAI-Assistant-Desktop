@@ -60,6 +60,14 @@ internal sealed class ClassIslandHost : IDisposable
             return await ClassIslandDataImporter.CreateBackupAsync(dataDirectory, cancellationToken).ConfigureAwait(false);
         }, cancellationToken);
 
+    internal Task<string> AddExternalBackupAsync(string source, CancellationToken cancellationToken) =>
+        RunDataOperationAsync((_, _) => ClassIslandDataImporter.AddExternalBackupAsync(source, dataDirectory,
+            cancellationToken), cancellationToken);
+
+    internal Task<string> ExportBackupAsync(string source, string target, CancellationToken cancellationToken) =>
+        RunDataOperationAsync((_, _) => ClassIslandDataImporter.ExportBackupAsync(source, dataDirectory, target,
+            cancellationToken), cancellationToken);
+
     private async Task<string> RunDataOperationAsync(Func<Func<Task>, Func<bool>, Task<string>> action,
         CancellationToken cancellationToken)
     {
