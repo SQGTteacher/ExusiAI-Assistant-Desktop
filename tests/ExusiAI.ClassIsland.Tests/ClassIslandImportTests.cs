@@ -5,6 +5,90 @@ namespace ExusiAI.ClassIsland.Tests;
 public sealed class ClassIslandImportTests
 {
     [Fact]
+    public async Task ExportedBackupCanBeAddedAndExplicitlyRestoredOnAnotherInstallation()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = Path.Combine(root.FullName, "first", "Data");
+            var destination = Path.Combine(root.FullName, "second", "Data");
+            var media = Path.Combine(root.FullName, "media");
+            Directory.CreateDirectory(Path.Combine(source, "Profiles"));
+            Directory.CreateDirectory(Path.Combine(source, "Config"));
+            Directory.CreateDirectory(destination);
+            File.WriteAllText(Path.Combine(source, "Settings.json"), "{\"SelectedProfile\":\"new\"}");
+            File.WriteAllText(Path.Combine(source, "Profiles", "new.json"), "{}");
+            File.WriteAllText(Path.Combine(source, "Config", "custom.json"), "{}");
+            File.WriteAllText(Path.Combine(destination, "Settings.json"), "{\"SelectedProfile\":\"old\"}");
+
+            var backup = await ClassIslandDataImporter.CreateBackupAsync(source, default);
+            File.WriteAllText(Path.Combine(backup, "ExusiAIStartup.json"), "true");
+            var exported = await ClassIslandDataImporter.ExportBackupAsync(backup, source, media, default);
+            Assert.False(File.Exists(Path.Combine(exported, "ExusiAIStartup.json")));
+
+            var added = await ClassIslandDataImporter.AddExternalBackupAsync(exported, destination, default);
+            Assert.Equal(added, Assert.Single(ClassIslandDataImporter.ListBackups(destination)));
+            Assert.Contains("old", File.ReadAllText(Path.Combine(destination, "Settings.json")));
+
+            var undo = await ClassIslandDataImporter.ImportAsync(added, destination, () => { }, () => true);
+            Assert.Contains("new", File.ReadAllText(Path.Combine(destination, "Settings.json")));
+            Assert.Contains("old", File.ReadAllText(Path.Combine(undo, "Settings.json")));
+            Assert.True(File.Exists(Path.Combine(destination, "Profiles", "new.json")));
+            Assert.True(File.Exists(Path.Combine(destination, "Config", "custom.json")));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task ExportRefusesToOverwriteAnExistingCopyOrWriteInsideLocalData()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var data = Path.Combine(root.FullName, "Data");
+            Directory.CreateDirectory(data);
+            File.WriteAllText(Path.Combine(data, "Settings.json"), "{}");
+            var backup = await ClassIslandDataImporter.CreateBackupAsync(data, default);
+            var target = Path.Combine(root.FullName, "media");
+            var exported = await ClassIslandDataImporter.ExportBackupAsync(backup, data, target, default);
+            var marker = Path.Combine(exported, "keep.txt");
+            File.WriteAllText(marker, "existing");
+
+            await Assert.ThrowsAsync<IOException>(() => ClassIslandDataImporter.ExportBackupAsync(backup, data, target, default));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                ClassIslandDataImporter.ExportBackupAsync(backup, data, Path.Combine(data, "Profiles"), default));
+            await Assert.ThrowsAsync<ArgumentException>(() =>
+                ClassIslandDataImporter.ExportBackupAsync(backup, data, Path.Combine(backup, "Config"), default));
+
+            Assert.Equal("existing", File.ReadAllText(marker));
+            Assert.Empty(Directory.GetDirectories(target, "ClassIsland-staging-*"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task InvalidOrCancelledExternalBackupIsNotPublished()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var source = Path.Combine(root.FullName, "external");
+            var data = Path.Combine(root.FullName, "Data");
+            Directory.CreateDirectory(source);
+            File.WriteAllText(Path.Combine(source, "Settings.json"), "[]");
+
+            await Assert.ThrowsAsync<InvalidDataException>(() => ClassIslandDataImporter.AddExternalBackupAsync(source, data, default));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                ClassIslandDataImporter.AddExternalBackupAsync(source, data, new CancellationToken(true)));
+
+            Assert.Empty(ClassIslandDataImporter.ListBackups(data));
+            Assert.Empty(Directory.GetDirectories(root.FullName, "ClassIsland-staging-*"));
+            Assert.False(Directory.Exists(data));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task ManualBackupRestoresSnapshotAndLeavesHostPreferencesAlone()
     {
         var root = Directory.CreateTempSubdirectory();

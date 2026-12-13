@@ -329,6 +329,19 @@ internal static partial class ClassIslandVerification
         if (!File.Exists(Path.Combine(manualBackup, "Settings.json")) || Read("IsVisible") is not true ||
             (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 3)
             throw new InvalidOperationException("Manual backup did not preserve the visible session.");
+        var media = Path.Combine(outputDirectory, "BackupTransfer");
+        var exportedBackup = await (Task<string>)hostType!.GetMethod("ExportBackupAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost, [manualBackup, media, CancellationToken.None])!;
+        var addedBackup = await (Task<string>)hostType.GetMethod("AddExternalBackupAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost, [exportedBackup, CancellationToken.None])!;
+        if (!File.Exists(Path.Combine(addedBackup, "Settings.json")) || Read("IsVisible") is not true ||
+            (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 3)
+            throw new InvalidOperationException("Transferring a snapshot interrupted the current ClassIsland session.");
+        await Import(addedBackup);
+        if (Read("IsVisible") is not true ||
+            (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 4)
+            throw new InvalidOperationException("Restoring the transferred snapshot did not resume the visible ClassIsland session.");
+        Log("PASS: exported and added a backup without suspending ClassIsland, then restored it explicitly.");
         await Command("hide");
         await Command("settings");
         finalWindows = await GetNativeWindowsAsync(hostType!, activeHost!);

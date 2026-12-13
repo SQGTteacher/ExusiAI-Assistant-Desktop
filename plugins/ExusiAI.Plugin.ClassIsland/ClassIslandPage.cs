@@ -77,6 +77,23 @@ internal sealed class ClassIslandPage : UserControl
             message = $"已创建备份：{backup}";
             LoadBackups(backup);
         });
+        Add(backupButtons, "添加外部备份", async token =>
+        {
+            var dialog = new OpenFolderDialog { Title = "选择要加入备份列表的 ClassIsland 备份文件夹" };
+            if (dialog.ShowDialog() != true) return;
+            var backup = await host.AddExternalBackupAsync(dialog.FolderName, token);
+            message = $"已将外部备份加入列表，可以选择何时恢复。路径：{backup}";
+            LoadBackups(backup);
+        });
+        Add(backupButtons, "导出所选备份", async token =>
+        {
+            if (backups.SelectedItem is not DirectoryInfo backup)
+                throw new InvalidOperationException("请先选择一个备份。");
+            var dialog = new OpenFolderDialog { Title = "选择存放导出备份的文件夹" };
+            if (dialog.ShowDialog() != true) return;
+            var exported = await host.ExportBackupAsync(backup.FullName, dialog.FolderName, token);
+            message = $"已导出备份：{exported}";
+        });
         Add(backupButtons, "刷新备份列表", _ => { LoadBackups(); return Task.CompletedTask; });
         Add(backupButtons, "恢复所选备份", async token =>
         {
