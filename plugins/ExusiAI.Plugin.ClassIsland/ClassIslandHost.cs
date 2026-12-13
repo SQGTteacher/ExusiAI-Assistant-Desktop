@@ -49,7 +49,19 @@ internal sealed class ClassIslandHost : IDisposable
         finally { operationGate.Release(); NotifyStateChanged(); }
     }
 
-    internal async Task<string> ImportDataAsync(string source, CancellationToken cancellationToken = default)
+    internal Task<string> ImportDataAsync(string source, CancellationToken cancellationToken = default) =>
+        RunDataOperationAsync((suspend, stopped) => ClassIslandDataImporter.ImportAsync(source, dataDirectory,
+            suspend, stopped, cancellationToken), cancellationToken);
+
+    internal Task<string> CreateBackupAsync(CancellationToken cancellationToken) =>
+        RunDataOperationAsync(async (suspend, _) =>
+        {
+            await suspend().ConfigureAwait(false);
+            return await ClassIslandDataImporter.CreateBackupAsync(dataDirectory, cancellationToken).ConfigureAwait(false);
+        }, cancellationToken);
+
+    private async Task<string> RunDataOperationAsync(Func<Func<Task>, Func<bool>, Task<string>> action,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (!operationGate.Wait(0))
@@ -57,7 +69,7 @@ internal sealed class ClassIslandHost : IDisposable
         NotifyStateChanged();
         var suspended = false;
         var wasVisible = false;
-        async Task SuspendForImport()
+        async Task SuspendForDataOperation()
         {
             if (IsStopped) return;
             wasVisible = IsVisible;
@@ -76,8 +88,7 @@ internal sealed class ClassIslandHost : IDisposable
         }
         try
         {
-            return await ClassIslandDataImporter.ImportAsync(source, dataDirectory,
-                SuspendForImport, () => IsStopped || suspended, cancellationToken).ConfigureAwait(false);
+            return await action(SuspendForDataOperation, () => IsStopped || suspended).ConfigureAwait(false);
         }
         finally
         {

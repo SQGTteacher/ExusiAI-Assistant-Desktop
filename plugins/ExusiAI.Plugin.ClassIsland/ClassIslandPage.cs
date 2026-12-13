@@ -65,10 +65,18 @@ internal sealed class ClassIslandPage : UserControl
             if (dialog.ShowDialog() == true) await Import(dialog.FolderName, token);
         });
         controls.Children.Add(buttons);
-        controls.Children.Add(new TextBlock { Text = "导入前备份（仅包含设置、课表与 Config）",
+        controls.Children.Add(new TextBlock { Text = "数据备份（仅包含设置、课表与 Config）",
             Margin = new Thickness(0, 12, 0, 0) });
+        controls.Children.Add(new TextBlock { Text = "备份时会暂时停止当前会话并关闭原版设置窗口，完成后恢复信息岛原来的显隐状态。",
+            TextWrapping = TextWrapping.Wrap });
         controls.Children.Add(backups);
         var backupButtons = new WrapPanel();
+        Add(backupButtons, "备份当前数据", async token =>
+        {
+            var backup = await host.CreateBackupAsync(token);
+            message = $"已创建备份：{backup}";
+            LoadBackups(backup);
+        });
         Add(backupButtons, "刷新备份列表", _ => { LoadBackups(); return Task.CompletedTask; });
         Add(backupButtons, "恢复所选备份", async token =>
         {
@@ -111,12 +119,12 @@ internal sealed class ClassIslandPage : UserControl
     {
         var backup = await host.ImportDataAsync(source, token);
         message = $"数据已替换。替换前备份：{backup}";
-        LoadBackups();
+        LoadBackups(backup);
     }
 
-    private void LoadBackups()
+    private void LoadBackups(string? selected = null)
     {
-        var selected = (backups.SelectedItem as DirectoryInfo)?.FullName;
+        selected ??= (backups.SelectedItem as DirectoryInfo)?.FullName;
         backups.ItemsSource = ClassIslandDataImporter.ListBackups(host.DataDirectory)
             .Select(path => new DirectoryInfo(path)).ToArray();
         backups.SelectedItem = backups.Items.Cast<DirectoryInfo>().FirstOrDefault(x => x.FullName == selected);
