@@ -80,9 +80,11 @@ public sealed class ClassIslandImportTests
             File.WriteAllText(Path.Combine(destination, "Settings.json"), "{\"SelectedProfile\":\"old\"}");
             var stopped = false;
 
-            var backup = await ClassIslandDataImporter.ImportAsync(source, destination,
+            var backup = await ClassIslandDataImporter.ImportAsync(source, destination + Path.DirectorySeparatorChar,
                 () => stopped = true, () => stopped);
 
+            Assert.Contains(backup, ClassIslandDataImporter.ListBackups(destination));
+            Assert.Contains(backup, ClassIslandDataImporter.ListBackups(destination + Path.DirectorySeparatorChar));
             Assert.True(stopped);
             Assert.Contains("new", File.ReadAllText(Path.Combine(destination, "Settings.json")));
             Assert.True(File.Exists(Path.Combine(destination, "Profiles", "new.json")));
@@ -93,8 +95,11 @@ public sealed class ClassIslandImportTests
         finally { if (Directory.Exists(root)) Directory.Delete(root, true); }
     }
 
-    [Fact]
-    public async Task InvalidSourceDoesNotStopHostOrReplaceData()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("Profiles")]
+    [InlineData("Config")]
+    public async Task InvalidSourceDoesNotStopHostOrReplaceData(string? invalidDirectory)
     {
         var root = Path.Combine(Path.GetTempPath(), "classisland-test-" + Guid.NewGuid().ToString("N"));
         var source = Path.Combine(root, "original");
@@ -103,7 +108,8 @@ public sealed class ClassIslandImportTests
         {
             Directory.CreateDirectory(source);
             Directory.CreateDirectory(destination);
-            File.WriteAllText(Path.Combine(source, "Settings.json"), "[]");
+            File.WriteAllText(Path.Combine(source, "Settings.json"), invalidDirectory is null ? "[]" : "{}");
+            if (invalidDirectory is not null) File.WriteAllText(Path.Combine(source, invalidDirectory), "{}");
             File.WriteAllText(Path.Combine(destination, "Settings.json"), "{}");
             var stopped = false;
 

@@ -10,7 +10,7 @@ internal static class ClassIslandDataImporter
 
     internal static IReadOnlyList<string> ListBackups(string dataDirectory)
     {
-        var parent = Directory.GetParent(Path.GetFullPath(dataDirectory))?.FullName;
+        var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)))?.FullName;
         if (parent is null || !Directory.Exists(parent)) return [];
         return Directory.EnumerateDirectories(parent, "ClassIsland-before-import-*")
             .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
@@ -29,8 +29,8 @@ internal static class ClassIslandDataImporter
     private static async Task<string> Import(string sourceDirectory, string dataDirectory,
         Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken)
     {
-        var source = Path.GetFullPath(sourceDirectory);
-        var destination = Path.GetFullPath(dataDirectory);
+        var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sourceDirectory));
+        var destination = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
         if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("请选择原版 ClassIsland 的 Data 文件夹。");
         var sourcePrefix = source.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
@@ -65,7 +65,12 @@ internal static class ClassIslandDataImporter
                 if ((File.Exists(sourcePath) || Directory.Exists(sourcePath)) &&
                     (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException($"数据目录包含链接，导入已取消：{sourcePath}");
-                if (File.Exists(sourcePath)) CopyFile(sourcePath, stagedPath, cancellationToken);
+                if (File.Exists(sourcePath))
+                {
+                    if (name != "Settings.json")
+                        throw new InvalidDataException($"导入数据中的 {name} 必须是文件夹。");
+                    CopyFile(sourcePath, stagedPath, cancellationToken);
+                }
                 else if (Directory.Exists(sourcePath)) CopyDirectory(sourcePath, stagedPath, cancellationToken);
             }
             using (var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(staging, "Settings.json"))))
