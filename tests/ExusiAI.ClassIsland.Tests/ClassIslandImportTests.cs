@@ -5,6 +5,33 @@ namespace ExusiAI.ClassIsland.Tests;
 public sealed class ClassIslandImportTests
 {
     [Fact]
+    public async Task ManualBackupRestoresSnapshotAndLeavesHostPreferencesAlone()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "Data");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(data, "Profiles"));
+            File.WriteAllText(Path.Combine(data, "Settings.json"), "{}");
+            var profile = Path.Combine(data, "Profiles", "lesson.json");
+            File.WriteAllText(profile, "original");
+            File.WriteAllText(Path.Combine(data, "ExusiAIStartup.json"), "true");
+            var backup = await ClassIslandDataImporter.CreateBackupAsync(data, default);
+            Assert.Contains(backup, ClassIslandDataImporter.ListBackups(data));
+            Assert.False(File.Exists(Path.Combine(backup, "ExusiAIStartup.json")));
+            File.WriteAllText(profile, "changed");
+            var undo = await ClassIslandDataImporter.ImportAsync(backup, data, () => { }, () => true);
+            Assert.Equal("original", File.ReadAllText(profile));
+            Assert.Equal("changed", File.ReadAllText(Path.Combine(undo, "Profiles", "lesson.json")));
+            File.WriteAllText(Path.Combine(data, "Settings.json"), "[]");
+            await Assert.ThrowsAsync<InvalidDataException>(() => ClassIslandDataImporter.CreateBackupAsync(data, default));
+            Assert.Equal(2, ClassIslandDataImporter.ListBackups(data).Count);
+            Assert.Empty(Directory.GetDirectories(root.FullName, "ClassIsland-staging-*"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
     public async Task CancellationDuringAsyncStopLeavesDataUntouched()
     {
         var root = Path.Combine(Path.GetTempPath(), "classisland-async-cancel-" + Guid.NewGuid().ToString("N"));

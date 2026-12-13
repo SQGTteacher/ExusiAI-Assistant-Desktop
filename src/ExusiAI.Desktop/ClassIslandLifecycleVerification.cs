@@ -324,6 +324,11 @@ internal static partial class ClassIslandVerification
         if (!restoredRender.HasVisibleContent)
             throw new InvalidOperationException("Restored session did not render.");
         Sample(cycles, "restored");
+        var manualBackup = await (Task<string>)hostType!.GetMethod("CreateBackupAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost, [CancellationToken.None])!;
+        if (!File.Exists(Path.Combine(manualBackup, "Settings.json")) || Read("IsVisible") is not true ||
+            (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 3)
+            throw new InvalidOperationException("Manual backup did not preserve the visible session.");
         await Command("hide");
         await Command("settings");
         finalWindows = await GetNativeWindowsAsync(hostType!, activeHost!);

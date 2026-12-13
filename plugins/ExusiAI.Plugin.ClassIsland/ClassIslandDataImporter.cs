@@ -13,9 +13,10 @@ internal static class ClassIslandDataImporter
         var parent = Directory.GetParent(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory)))?.FullName;
         if (parent is null || !Directory.Exists(parent)) return [];
         return Directory.EnumerateDirectories(parent, "ClassIsland-before-import-*")
+            .Concat(Directory.EnumerateDirectories(parent, "ClassIsland-backup-*"))
             .Where(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0 &&
                 File.Exists(Path.Combine(path, "Settings.json")))
-            .OrderByDescending(Path.GetFileName, StringComparer.Ordinal).ToArray();
+            .OrderByDescending(Directory.GetCreationTimeUtc).ThenByDescending(Path.GetFileName, StringComparer.Ordinal).ToArray();
     }
 
     internal static Task<string> ImportAsync(string sourceDirectory, string dataDirectory,
@@ -57,25 +58,7 @@ internal static class ClassIslandDataImporter
         var applied = false;
         try
         {
-            foreach (var name in ManagedNames)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var sourcePath = Path.Combine(source, name);
-                var stagedPath = Path.Combine(staging, name);
-                if ((File.Exists(sourcePath) || Directory.Exists(sourcePath)) &&
-                    (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException($"数据目录包含链接，导入已取消：{sourcePath}");
-                if (File.Exists(sourcePath))
-                {
-                    if (name != "Settings.json")
-                        throw new InvalidDataException($"导入数据中的 {name} 必须是文件夹。");
-                    CopyFile(sourcePath, stagedPath, cancellationToken);
-                }
-                else if (Directory.Exists(sourcePath)) CopyDirectory(sourcePath, stagedPath, cancellationToken);
-            }
-            using (var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(staging, "Settings.json"))))
-                if (document.RootElement.ValueKind != JsonValueKind.Object)
-                    throw new InvalidDataException("Settings.json 的根节点必须是对象。");
+            StageData(source, staging, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
             await stopHost().ConfigureAwait(false);
@@ -120,6 +103,55 @@ internal static class ClassIslandDataImporter
             if (!applied && Directory.Exists(backup) && !Directory.EnumerateFileSystemEntries(backup).Any())
                 Directory.Delete(backup);
         }
+    }
+
+    internal static Task<string> CreateBackupAsync(string dataDirectory, CancellationToken cancellationToken) =>
+        Task.Run(() =>
+        {
+            var source = Path.TrimEndingDirectorySeparator(Path.GetFullPath(dataDirectory));
+            if (!File.Exists(Path.Combine(source, "Settings.json")))
+                throw new InvalidDataException("尚无可备份的 ClassIsland 设置。");
+            if ((File.GetAttributes(source) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("数据目录是链接，备份已取消。");
+            var parent = Directory.GetParent(source)!.FullName;
+            var token = Guid.NewGuid().ToString("N");
+            var staging = Path.Combine(parent, "ClassIsland-staging-" + token);
+            var backup = Path.Combine(parent, $"ClassIsland-backup-{DateTime.Now:yyyyMMdd-HHmmss}-{token}");
+            Directory.CreateDirectory(staging);
+            try
+            {
+                StageData(source, staging, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                Directory.Move(staging, backup);
+                return backup;
+            }
+            finally
+            {
+                if (Directory.Exists(staging)) Directory.Delete(staging, true);
+            }
+        }, cancellationToken);
+
+    private static void StageData(string source, string staging, CancellationToken cancellationToken)
+    {
+        foreach (var name in ManagedNames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var sourcePath = Path.Combine(source, name);
+            var stagedPath = Path.Combine(staging, name);
+            if ((File.Exists(sourcePath) || Directory.Exists(sourcePath)) &&
+                (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"数据目录包含链接，导入已取消：{sourcePath}");
+            if (File.Exists(sourcePath))
+            {
+                if (name != "Settings.json")
+                    throw new InvalidDataException($"导入数据中的 {name} 必须是文件夹。");
+                CopyFile(sourcePath, stagedPath, cancellationToken);
+            }
+            else if (Directory.Exists(sourcePath)) CopyDirectory(sourcePath, stagedPath, cancellationToken);
+        }
+        using (var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(staging, "Settings.json"))))
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                throw new InvalidDataException("Settings.json 的根节点必须是对象。");
     }
 
     private static void CopyDirectory(string source, string target, CancellationToken cancellationToken)
