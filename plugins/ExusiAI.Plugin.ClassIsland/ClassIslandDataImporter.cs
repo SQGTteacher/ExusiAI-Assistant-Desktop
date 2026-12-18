@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Text.Json;
 
@@ -6,6 +7,7 @@ namespace ExusiAI.Plugin.ClassIsland;
 /// <summary>Copies upstream user data into the isolated embedded data root.</summary>
 internal static class ClassIslandDataImporter
 {
+    internal const string ImportTransactionDirectoryName = ".ExusiAI-ClassIsland-Import";
     private static readonly string[] ManagedNames = ["Settings.json", "Profiles", "Config"];
 
     internal static IReadOnlyList<string> ListBackups(string dataDirectory)
@@ -49,62 +51,141 @@ internal static class ClassIslandDataImporter
         var token = Guid.NewGuid().ToString("N");
         var staging = Path.Combine(parent, "ClassIsland-import-" + token);
         var backup = Path.Combine(parent, "ClassIsland-before-import-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + token);
-        Directory.CreateDirectory(staging);
-        var movedExisting = new List<string>();
-        var movedNew = new List<string>();
-        var applied = false;
+        var incoming = Path.Combine(staging, "Incoming");
+        Directory.CreateDirectory(incoming);
         try
         {
-            StageData(source, staging, cancellationToken);
+            StageData(source, incoming, cancellationToken);
 
             cancellationToken.ThrowIfCancellationRequested();
             await stopHost().ConfigureAwait(false);
             if (!isHostStopped())
                 throw new IOException("原版信息岛尚未停止，导入已取消；请重启 ExusiAI 后再试。");
 
-            // Cancellation ends at this boundary: replacement must finish or roll back.
+            // Cancellation ends here. Replacement must commit or recover the original data.
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(destination);
-            Directory.CreateDirectory(backup);
+            using var importLock = OpenImportLock(destination);
+            var pending = Path.Combine(destination, ImportTransactionDirectoryName);
+            RecoverImport(destination, pending);
+            var backupName = Path.GetFileName(backup);
+            Directory.CreateDirectory(Path.Combine(staging, backupName));
+            Directory.Move(staging, pending);
+
+            var previous = Path.Combine(pending, backupName);
+            incoming = Path.Combine(pending, "Incoming");
             try
             {
-                foreach (var name in ManagedNames)
-                {
-                    var current = Path.Combine(destination, name);
-                    if (!File.Exists(current) && !Directory.Exists(current)) continue;
-                    Move(current, Path.Combine(backup, name));
-                    movedExisting.Add(name);
-                }
-                foreach (var name in ManagedNames)
-                {
-                    var stagedPath = Path.Combine(staging, name);
-                    if (!File.Exists(stagedPath) && !Directory.Exists(stagedPath)) continue;
-                    Move(stagedPath, Path.Combine(destination, name));
-                    movedNew.Add(name);
-                }
-                applied = true;
+                MoveManagedFiles(destination, previous);
+                Directory.CreateDirectory(Path.Combine(pending, "Applying"));
+                MoveManagedFiles(incoming, destination);
+
+                // Publishing the previous data also marks the transaction as committed.
+                Directory.Move(previous, backup);
             }
-            catch
+            catch (Exception replacementError)
             {
-                foreach (var name in movedNew)
-                    Delete(Path.Combine(destination, name));
-                foreach (var name in movedExisting)
-                    Move(Path.Combine(backup, name), Path.Combine(destination, name));
+                try { RecoverImport(destination, pending); }
+                catch (Exception recoveryError)
+                {
+                    throw new IOException($"无法回滚 ClassIsland 数据替换。恢复数据保留在 {pending}。",
+                        new AggregateException(replacementError, recoveryError));
+                }
                 throw;
             }
+
+            CleanupImport(pending);
             return backup;
         }
         finally
         {
             if (Directory.Exists(staging)) Directory.Delete(staging, true);
-            if (!applied && Directory.Exists(backup) && !Directory.EnumerateFileSystemEntries(backup).Any())
-                Directory.Delete(backup);
+        }
+    }
+
+    internal static bool RecoverInterruptedImport(string dataDirectory)
+    {
+        var destination = NormalizeDirectory(dataDirectory);
+        var pending = Path.Combine(destination, ImportTransactionDirectoryName);
+        if (!Directory.Exists(pending)) return false;
+        using var importLock = OpenImportLock(destination);
+        return RecoverImport(destination, pending);
+    }
+
+    private static FileStream OpenImportLock(string destination)
+    {
+        CheckDirectoryLink(destination);
+        return new FileStream(Path.Combine(destination, ImportTransactionDirectoryName + ".lock"),
+            FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+    }
+
+    private static bool RecoverImport(string destination, string pending)
+    {
+        if (!Directory.Exists(pending)) return false;
+        CheckDirectoryLink(pending);
+
+        var previous = Directory.EnumerateDirectories(pending, "ClassIsland-before-import-*").SingleOrDefault();
+        if (previous is not null)
+        {
+            CheckDirectoryLink(previous);
+            var applying = Path.Combine(pending, "Applying");
+            if (Directory.Exists(applying))
+            {
+                CheckDirectoryLink(applying);
+                var incoming = Path.Combine(pending, "Incoming");
+                CheckDirectoryLink(incoming);
+                // While Applying exists, every live managed entry belongs to the incoming data.
+                // Moving it back makes this step repeatable if recovery is interrupted.
+                MoveManagedFiles(destination, incoming);
+                Directory.Delete(applying);
+            }
+            MoveManagedFiles(previous, destination);
+        }
+
+        CleanupImport(pending);
+        return previous is not null;
+    }
+
+    private static void MoveManagedFiles(string source, string destination)
+    {
+        foreach (var name in ManagedNames)
+        {
+            var entry = Path.Combine(source, name);
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(entry); }
+            catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
+            {
+                continue;
+            }
+            var target = Path.Combine(destination, name);
+            if ((attributes & FileAttributes.Directory) != 0) Directory.Move(entry, target);
+            else File.Move(entry, target);
+        }
+    }
+
+    private static void CheckDirectoryLink(string path)
+    {
+        if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidDataException($"ClassIsland 数据目录是链接：{path}");
+    }
+
+    private static void CleanupImport(string pending)
+    {
+        try { Directory.Delete(pending, true); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            Trace.TraceWarning("ClassIsland import workspace could not be cleaned: {0}", error.Message);
         }
     }
 
     internal static Task<string> CreateBackupAsync(string dataDirectory, CancellationToken cancellationToken) =>
-        Task.Run(() => SaveLocalBackup(NormalizeDirectory(dataDirectory), dataDirectory,
-            "ClassIsland-backup-", cancellationToken), cancellationToken);
+        Task.Run(() =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            RecoverInterruptedImport(dataDirectory);
+            return SaveLocalBackup(NormalizeDirectory(dataDirectory), dataDirectory,
+                "ClassIsland-backup-", cancellationToken);
+        }, cancellationToken);
 
     internal static Task<string> AddExternalBackupAsync(string sourceDirectory, string dataDirectory,
         CancellationToken cancellationToken) =>
@@ -225,17 +306,5 @@ internal static class ClassIslandDataImporter
             cancellationToken.ThrowIfCancellationRequested();
             output.Write(buffer, 0, read);
         }
-    }
-
-    private static void Move(string source, string target)
-    {
-        if (Directory.Exists(source)) Directory.Move(source, target);
-        else File.Move(source, target);
-    }
-
-    private static void Delete(string path)
-    {
-        if (Directory.Exists(path)) Directory.Delete(path, true);
-        else if (File.Exists(path)) File.Delete(path);
     }
 }

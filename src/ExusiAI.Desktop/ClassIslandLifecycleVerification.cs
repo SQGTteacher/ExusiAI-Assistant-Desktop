@@ -98,6 +98,18 @@ internal static partial class ClassIslandVerification
         RequireState(PackageState.Disabled);
         Log("PASS: dormant plugin disabled; page and tray removed.");
 
+        // Reproduce the disk state after a process exited midway through an import.
+        var pendingImport = Path.Combine(data, ".ExusiAI-ClassIsland-Import");
+        var previousConfig = Path.Combine(pendingImport, "ClassIsland-before-import-probe", "Config");
+        Directory.CreateDirectory(previousConfig);
+        Directory.CreateDirectory(Path.Combine(pendingImport, "Applying"));
+        Directory.CreateDirectory(Path.Combine(pendingImport, "Incoming"));
+        Directory.CreateDirectory(Path.Combine(data, "Profiles"));
+        const string originalConfigMarker = "recovery-original.txt";
+        const string replacementProfileMarker = "recovery-replacement.txt";
+        File.WriteAllText(Path.Combine(previousConfig, originalConfigMarker), "original");
+        File.WriteAllText(Path.Combine(data, "Profiles", replacementProfileMarker), "replacement");
+
         Sample(0, "dormant");
 
         async Task ObserveIdleAsync(int cycle, IntPtr window, bool visible)
@@ -130,6 +142,14 @@ internal static partial class ClassIslandVerification
                 Sample(cycle, "resumed_hidden", phaseTimer.Elapsed.TotalMilliseconds);
             }
             await Command("show");
+            if (cycle == 1)
+            {
+                if (Directory.Exists(pendingImport) ||
+                    File.Exists(Path.Combine(data, "Profiles", replacementProfileMarker)) ||
+                    !File.Exists(Path.Combine(data, "Config", originalConfigMarker)))
+                    throw new InvalidOperationException("ClassIsland startup did not recover the interrupted import.");
+                Log("PASS: recovered original data before starting ClassIsland after an interrupted import.");
+            }
             var entryPoint = (Type)hostType!.GetField("entryPoint", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(activeHost)!;
             var events = AssemblyLoadContext.GetLoadContext(entryPoint.Assembly)!.LoadFromAssemblyName(new AssemblyName("Microsoft.Win32.SystemEvents"));
             if (events.GetName().Version?.Major != 9 || (sharedEvents is not null && !ReferenceEquals(sharedEvents, events)))

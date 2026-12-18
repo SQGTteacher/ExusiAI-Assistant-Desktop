@@ -108,6 +108,7 @@ internal sealed class ClassIslandHost : IDisposable
                 {
                     try
                     {
+                        ClassIslandDataImporter.RecoverInterruptedImport(dataDirectory);
                         await ResumeSessionAsync().ConfigureAwait(false);
                         InvokeControl("SetEmbeddedVisible", [wasVisible]);
                     }
@@ -218,6 +219,17 @@ internal sealed class ClassIslandHost : IDisposable
             }
             if (thread is null)
             {
+                try
+                {
+                    if (ClassIslandDataImporter.RecoverInterruptedImport(dataDirectory))
+                        Trace.TraceWarning("ClassIsland restored its data after an interrupted import.");
+                }
+                catch (Exception exception)
+                {
+                    LastStartupError = "无法恢复上次中断的 ClassIsland 数据替换：" + exception.GetBaseException().Message;
+                    return false;
+                }
+
                 try
                 {
                     thread = new Thread(Run) { IsBackground = true, Name = "ClassIsland original Avalonia host" };
