@@ -4,6 +4,123 @@ namespace ExusiAI.ClassIsland.Tests;
 
 public sealed class ClassIslandImportTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void InterruptedReplacementRestoresOriginalData(bool applying)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "Data");
+        var pending = Path.Combine(data, ClassIslandDataImporter.ImportTransactionDirectoryName);
+        var previous = Path.Combine(pending, "ClassIsland-before-import-test");
+        var incoming = Path.Combine(pending, "Incoming");
+        try
+        {
+            Directory.CreateDirectory(previous);
+            Directory.CreateDirectory(incoming);
+            File.WriteAllText(Path.Combine(previous, "Settings.json"), "{\"value\":1}");
+            File.WriteAllText(Path.Combine(data, "ExusiAIStartup.json"), "true");
+            if (applying)
+            {
+                Directory.CreateDirectory(Path.Combine(pending, "Applying"));
+                Directory.CreateDirectory(Path.Combine(data, "Profiles"));
+                File.WriteAllText(Path.Combine(data, "Settings.json"), "{\"value\":2}");
+                Directory.CreateDirectory(Path.Combine(incoming, "Config"));
+            }
+            else
+            {
+                File.WriteAllText(Path.Combine(incoming, "Settings.json"), "{\"value\":2}");
+                Directory.CreateDirectory(Path.Combine(data, "Config"));
+                File.WriteAllText(Path.Combine(data, "Config", "original.json"), "{}");
+            }
+
+            Assert.True(ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.False(ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.Equal("{\"value\":1}", File.ReadAllText(Path.Combine(data, "Settings.json")));
+            Assert.Equal("true", File.ReadAllText(Path.Combine(data, "ExusiAIStartup.json")));
+            Assert.False(Directory.Exists(pending));
+            Assert.False(Directory.Exists(Path.Combine(data, "Profiles")));
+            Assert.Equal(!applying, File.Exists(Path.Combine(data, "Config", "original.json")));
+            Assert.Empty(ClassIslandDataImporter.ListBackups(data));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void FailedRecoveryCanResumeWithoutLosingEntriesAlreadyRestored()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "Data");
+        var pending = Path.Combine(data, ClassIslandDataImporter.ImportTransactionDirectoryName);
+        var previous = Path.Combine(pending, "ClassIsland-before-import-test");
+        var config = Path.Combine(data, "Config");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(previous, "Config"));
+            File.WriteAllText(Path.Combine(previous, "Settings.json"), "{}");
+            File.WriteAllText(Path.Combine(previous, "Config", "original.json"), "{}");
+            Directory.CreateDirectory(config);
+            File.WriteAllText(Path.Combine(config, "blocking.json"), "concurrent file");
+
+            Assert.ThrowsAny<IOException>(() => ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.True(File.Exists(Path.Combine(data, "Settings.json")));
+            Assert.True(File.Exists(Path.Combine(previous, "Config", "original.json")));
+            Assert.True(File.Exists(Path.Combine(config, "blocking.json")));
+
+            Directory.Delete(config, true);
+            Assert.True(ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.True(File.Exists(Path.Combine(data, "Settings.json")));
+            Assert.True(File.Exists(Path.Combine(config, "original.json")));
+            Assert.False(Directory.Exists(pending));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void RecoveryCannotRunWhileAnotherImportHoldsTheLock()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "Data");
+        var pending = Path.Combine(data, ClassIslandDataImporter.ImportTransactionDirectoryName);
+        try
+        {
+            Directory.CreateDirectory(pending);
+            var lockFile = Path.Combine(data, ClassIslandDataImporter.ImportTransactionDirectoryName + ".lock");
+            using (File.Open(lockFile, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+            {
+                Assert.ThrowsAny<IOException>(() => ClassIslandDataImporter.RecoverInterruptedImport(data));
+                Assert.True(Directory.Exists(pending));
+            }
+
+            Assert.False(ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.False(Directory.Exists(pending));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public void PublishedBackupKeepsTheCommittedDataWhenCleanupWasInterrupted()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = Path.Combine(root.FullName, "Data");
+        var pending = Path.Combine(data, ClassIslandDataImporter.ImportTransactionDirectoryName);
+        var backup = Path.Combine(root.FullName, "ClassIsland-before-import-test");
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(pending, "Applying"));
+            Directory.CreateDirectory(backup);
+            File.WriteAllText(Path.Combine(backup, "Settings.json"), "{\"value\":1}");
+            File.WriteAllText(Path.Combine(data, "Settings.json"), "{\"value\":2}");
+
+            Assert.False(ClassIslandDataImporter.RecoverInterruptedImport(data));
+            Assert.False(Directory.Exists(pending));
+            Assert.Equal("{\"value\":2}", File.ReadAllText(Path.Combine(data, "Settings.json")));
+            Assert.Equal("{\"value\":1}", File.ReadAllText(Path.Combine(backup, "Settings.json")));
+            Assert.Equal(backup, Assert.Single(ClassIslandDataImporter.ListBackups(data)));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task ExportedBackupCanBeAddedAndExplicitlyRestoredOnAnotherInstallation()
     {
