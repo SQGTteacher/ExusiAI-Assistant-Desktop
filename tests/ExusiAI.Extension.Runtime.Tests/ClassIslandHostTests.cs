@@ -8,6 +8,38 @@ namespace ExusiAI.Extension.Runtime.Tests;
 public sealed class ClassIslandHostTests
 {
     [Fact]
+    public async Task DisposeCancelsPendingPreviewWithoutWaitingForUi()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var source = root.CreateSubdirectory("Source").FullName;
+        var data = Path.Combine(root.FullName, "Data");
+        var host = new ClassIslandHost(data, root.FullName);
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var answer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            File.WriteAllText(Path.Combine(source, "Settings.json"), "{}");
+            var import = host.ImportWithPreviewAsync(source, (_, _) =>
+            {
+                entered.SetResult();
+                return answer.Task;
+            }, default);
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.True(host.IsBusy);
+            await Task.Run(host.Dispose).WaitAsync(TimeSpan.FromSeconds(10));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => import);
+            Assert.False(host.IsBusy);
+            Assert.False(File.Exists(Path.Combine(data, "Settings.json")));
+        }
+        finally
+        {
+            answer.TrySetResult(false);
+            host.Dispose();
+            root.Delete(true);
+        }
+    }
+
+    [Fact]
     public async Task ActivationAndContributionRegistrationDoNotStartNativeGui()
     {
         var root = Path.Combine(Path.GetTempPath(), "classisland-activation-" + Guid.NewGuid().ToString("N"));

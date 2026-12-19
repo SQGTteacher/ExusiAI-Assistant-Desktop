@@ -26,11 +26,13 @@ internal static class ClassIslandDataImporter
         ImportAsync(sourceDirectory, dataDirectory, () => { stopHost(); return Task.CompletedTask; }, isHostStopped, cancellationToken);
 
     internal static Task<string> ImportAsync(string sourceDirectory, string dataDirectory,
-        Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken = default) =>
-        Task.Run(() => Import(sourceDirectory, dataDirectory, stopHost, isHostStopped, cancellationToken), cancellationToken);
+        Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken = default,
+        Func<string, Task<bool>>? confirm = null) =>
+        Task.Run(() => Import(sourceDirectory, dataDirectory, stopHost, isHostStopped, cancellationToken, confirm), cancellationToken);
 
     private static async Task<string> Import(string sourceDirectory, string dataDirectory,
-        Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken)
+        Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken,
+        Func<string, Task<bool>>? confirm)
     {
         var source = NormalizeDirectory(sourceDirectory);
         var destination = NormalizeDirectory(dataDirectory);
@@ -55,7 +57,10 @@ internal static class ClassIslandDataImporter
         Directory.CreateDirectory(incoming);
         try
         {
-            StageData(source, incoming, cancellationToken);
+            var preview = ReadSnapshot(source, incoming, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (confirm is not null && !await confirm(preview).ConfigureAwait(false))
+                throw new OperationCanceledException("已取消替换。");
 
             cancellationToken.ThrowIfCancellationRequested();
             await stopHost().ConfigureAwait(false);
@@ -240,7 +245,7 @@ internal static class ClassIslandDataImporter
         Directory.CreateDirectory(staging);
         try
         {
-            StageData(source, staging, cancellationToken);
+            ReadSnapshot(source, staging, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(staging, backup);
             return backup;
@@ -258,41 +263,79 @@ internal static class ClassIslandDataImporter
         path.StartsWith(directory.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase);
 
-    private static void StageData(string source, string staging, CancellationToken cancellationToken)
+    internal static Task<string> InspectBackupAsync(string backup, string dataDirectory, CancellationToken token) =>
+        Task.Run(() =>
+        {
+            var source = NormalizeDirectory(backup);
+            if (!ListBackups(dataDirectory).Contains(source, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidDataException("所选备份已不可用，请刷新备份列表。");
+            return ReadSnapshot(source, null, token);
+        }, token);
+
+    // With a staging path, describe exactly the bytes copied for replacement.
+    // Without one, inspect in place and never create a temporary backup.
+    private static string ReadSnapshot(string source, string? staging, CancellationToken token)
     {
+        var lines = new List<string>();
         foreach (var name in ManagedNames)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var sourcePath = Path.Combine(source, name);
-            var stagedPath = Path.Combine(staging, name);
-            if ((File.Exists(sourcePath) || Directory.Exists(sourcePath)) &&
-                (File.GetAttributes(sourcePath) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidDataException($"数据目录包含链接：{sourcePath}");
-            if (File.Exists(sourcePath))
+            token.ThrowIfCancellationRequested();
+            var path = Path.Combine(source, name);
+            var target = staging is null ? null : Path.Combine(staging, name);
+            FileAttributes attributes;
+            try { attributes = File.GetAttributes(path); }
+            catch (FileNotFoundException) when (name != "Settings.json")
             {
-                if (name != "Settings.json")
-                    throw new InvalidDataException($"数据中的 {name} 必须是文件夹。");
-                CopyFile(sourcePath, stagedPath, cancellationToken);
+                lines.Add($"{name}：缺失，替换后将清空当前内容");
+                continue;
             }
-            else if (Directory.Exists(sourcePath)) CopyDirectory(sourcePath, stagedPath, cancellationToken);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"数据目录包含链接：{path}");
+            if (name == "Settings.json")
+            {
+                if ((attributes & FileAttributes.Directory) != 0)
+                    throw new InvalidDataException("Settings.json 必须是文件。");
+                if (target is not null) CopyFile(path, target, token);
+                using var document = JsonDocument.Parse(File.ReadAllText(target ?? path));
+                if (document.RootElement.ValueKind != JsonValueKind.Object)
+                    throw new InvalidDataException("Settings.json 的根节点必须是对象。");
+                lines.Add($"Settings.json：{new FileInfo(target ?? path).Length:N0} 字节");
+                continue;
+            }
+            if ((attributes & FileAttributes.Directory) == 0)
+                throw new InvalidDataException($"数据中的 {name} 必须是文件夹。");
+            var (files, bytes) = ReadDirectory(path, target, token);
+            lines.Add(files == 0 ? $"{name}：空文件夹，替换后将清空当前内容"
+                : $"{name}：{files:N0} 个文件，{bytes:N0} 字节");
         }
-        using (var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(staging, "Settings.json"))))
-            if (document.RootElement.ValueKind != JsonValueKind.Object)
-                throw new InvalidDataException("Settings.json 的根节点必须是对象。");
+        return string.Join(Environment.NewLine, lines);
     }
 
-    private static void CopyDirectory(string source, string target, CancellationToken cancellationToken)
+    private static (long Files, long Bytes) ReadDirectory(string source, string? target, CancellationToken token)
     {
-        Directory.CreateDirectory(target);
+        if (target is not null) Directory.CreateDirectory(target);
+        long files = 0, bytes = 0;
         foreach (var entry in Directory.EnumerateFileSystemEntries(source))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0)
+            token.ThrowIfCancellationRequested();
+            var attributes = File.GetAttributes(entry);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException($"数据目录包含链接：{entry}");
-            var destination = Path.Combine(target, Path.GetFileName(entry));
-            if (Directory.Exists(entry)) CopyDirectory(entry, destination, cancellationToken);
-            else CopyFile(entry, destination, cancellationToken);
+            var destination = target is null ? null : Path.Combine(target, Path.GetFileName(entry));
+            if ((attributes & FileAttributes.Directory) != 0)
+            {
+                var nested = ReadDirectory(entry, destination, token);
+                files += nested.Files;
+                bytes += nested.Bytes;
+            }
+            else
+            {
+                if (destination is not null) CopyFile(entry, destination, token);
+                bytes += new FileInfo(destination ?? entry).Length;
+                files++;
+            }
         }
+        return (files, bytes);
     }
 
     private static void CopyFile(string source, string target, CancellationToken cancellationToken)

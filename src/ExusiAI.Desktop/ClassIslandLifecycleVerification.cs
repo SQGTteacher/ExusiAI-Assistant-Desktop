@@ -326,7 +326,26 @@ internal static partial class ClassIslandVerification
             !IsWindow(previouslyShownEffect))
             throw new InvalidOperationException("Invalid import interrupted the active session.");
         File.Copy(Path.Combine(data, "Settings.json"), Path.Combine(importSource, "Settings.json"), overwrite: true);
-        var backup = await Import(importSource);
+        async Task<string> PreviewImport(Func<string, CancellationToken, Task<bool>> confirm) =>
+            await (Task<string>)hostType!.GetMethod("ImportWithPreviewAsync",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost,
+                    [importSource, confirm, CancellationToken.None])!;
+        var prompted = false;
+        try
+        {
+            await PreviewImport((preview, _) =>
+            {
+                prompted = preview.Contains("Profiles") && preview.Contains("Config");
+                return Task.FromResult(false);
+            });
+            throw new InvalidOperationException("Declined import was applied.");
+        }
+        catch (OperationCanceledException) when (prompted) { }
+        RequireResumedHidden();
+        if ((int)InvokeEntryPoint(hostType!, activeHost!, "GetEmbeddedServiceGeneration")! != generation ||
+            !IsWindow(previouslyShownEffect))
+            throw new InvalidOperationException("Declining the preview interrupted the active session.");
+        var backup = await PreviewImport((_, _) => Task.FromResult(true));
         RequireResumedHidden();
         Sample(cycles, "imported");
         if (IsWindow(previouslyShownEffect))
@@ -349,6 +368,12 @@ internal static partial class ClassIslandVerification
         if (!File.Exists(Path.Combine(manualBackup, "Settings.json")) || Read("IsVisible") is not true ||
             (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 3)
             throw new InvalidOperationException("Manual backup did not preserve the visible session.");
+        var summary = await (Task<string>)hostType!.GetMethod("InspectBackupAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost, [manualBackup, CancellationToken.None])!;
+        if (!summary.Contains("Settings.json") || Read("IsVisible") is not true ||
+            (int)InvokeEntryPoint(hostType!, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 3)
+            throw new InvalidOperationException("Backup inspection disturbed the active session.");
+        Log("PASS: declining import and inspecting a backup preserved the hidden and visible sessions.");
         var media = Path.Combine(outputDirectory, "BackupTransfer");
         var exportedBackup = await (Task<string>)hostType!.GetMethod("ExportBackupAsync",
             BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost, [manualBackup, media, CancellationToken.None])!;
