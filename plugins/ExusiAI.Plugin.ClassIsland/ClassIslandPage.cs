@@ -62,7 +62,7 @@ internal sealed class ClassIslandPage : UserControl
             var defaultPath = Path.Combine(Environment.GetFolderPath(
                 Environment.SpecialFolder.ApplicationData), "ClassIsland", "Data");
             if (Directory.Exists(defaultPath)) dialog.InitialDirectory = defaultPath;
-            if (dialog.ShowDialog() == true) await Import(dialog.FolderName, token);
+            if (dialog.ShowDialog() == true) await Import(dialog.FolderName, "导入 ClassIsland 数据", token);
         });
         controls.Children.Add(buttons);
         controls.Children.Add(new TextBlock { Text = "数据备份（仅包含设置、课表与 Config）",
@@ -87,22 +87,22 @@ internal sealed class ClassIslandPage : UserControl
         });
         Add(backupButtons, "导出所选备份", async token =>
         {
-            if (backups.SelectedItem is not DirectoryInfo backup)
-                throw new InvalidOperationException("请先选择一个备份。");
+            var source = SelectedBackup();
             var dialog = new OpenFolderDialog { Title = "选择存放导出备份的文件夹" };
             if (dialog.ShowDialog() != true) return;
-            var exported = await host.ExportBackupAsync(backup.FullName, dialog.FolderName, token);
+            var exported = await host.ExportBackupAsync(source, dialog.FolderName, token);
             message = $"已导出备份：{exported}";
         });
         Add(backupButtons, "刷新备份列表", _ => { LoadBackups(); return Task.CompletedTask; });
-        Add(backupButtons, "恢复所选备份", async token =>
+        Add(backupButtons, "查看备份内容", async token =>
         {
-            if (backups.SelectedItem is not DirectoryInfo backup)
-                throw new InvalidOperationException("请先选择一个备份。");
-            if (MessageBox.Show("恢复会替换当前设置、课表和 Config，并先备份当前数据。完成后自动恢复当前会话。是否继续？",
-                "恢复 ClassIsland 备份", MessageBoxButton.YesNo, MessageBoxImage.Question) == MessageBoxResult.Yes)
-                await Import(backup.FullName, token);
+            var source = SelectedBackup();
+            var preview = await host.InspectBackupAsync(source, token);
+            token.ThrowIfCancellationRequested();
+            MessageBox.Show(Window.GetWindow(this), $"{preview}\n\n备份目录：{source}",
+                "ClassIsland 备份内容", MessageBoxButton.OK, MessageBoxImage.Information);
         });
+        Add(backupButtons, "恢复所选备份", token => Import(SelectedBackup(), "恢复 ClassIsland 备份", token));
         controls.Children.Add(backupButtons);
         cancel.Click += (_, _) => { operation?.Cancel(); cancel.IsEnabled = false; };
         panel.Children.Add(cancel);
@@ -132,10 +132,25 @@ internal sealed class ClassIslandPage : UserControl
                 host.LastStartupError ?? "ClassIsland 当前无法执行此操作。");
     }
 
-    private async Task Import(string source, CancellationToken token)
+    private string SelectedBackup() => (backups.SelectedItem as DirectoryInfo)?.FullName
+        ?? throw new InvalidOperationException("请先选择一个备份。");
+
+    private async Task Import(string source, string title, CancellationToken token)
     {
-        var backup = await host.ImportDataAsync(source, token);
-        message = $"数据已替换。替换前备份：{backup}";
+        Task<bool> Confirm(string preview, CancellationToken promptToken) => Dispatcher.InvokeAsync(() =>
+        {
+            promptToken.ThrowIfCancellationRequested();
+            return MessageBox.Show(Window.GetWindow(this),
+                $"{preview}\n\n将整体替换以上三项，当前独有的文件不会保留。已有数据会先备份。"
+                + "运行中的会话会暂时停止，原版设置窗口将关闭。\n\n"
+                + $"来源：{source}\n\n确认替换？", title, MessageBoxButton.YesNo,
+                MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        }, System.Windows.Threading.DispatcherPriority.Normal, promptToken).Task;
+
+        var backup = await host.ImportWithPreviewAsync(source, Confirm, token);
+        message = File.Exists(Path.Combine(backup, "Settings.json"))
+            ? $"数据已替换。替换前备份：{backup}"
+            : $"数据已替换。旧数据缺少 Settings.json，无法从列表恢复。旧数据目录：{backup}";
         LoadBackups(backup);
     }
 

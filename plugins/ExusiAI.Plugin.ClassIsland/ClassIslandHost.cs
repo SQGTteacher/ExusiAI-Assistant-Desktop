@@ -26,6 +26,7 @@ internal sealed class ClassIslandHost : IDisposable
     private bool showOnHostStartup;
     private volatile bool disposed;
     private int stopRequested;
+    private readonly CancellationTokenSource shutdown = new();
     private readonly SemaphoreSlim operationGate = new(1, 1);
     private int runtimeExited;
     internal event EventHandler? StateChanged;
@@ -52,6 +53,21 @@ internal sealed class ClassIslandHost : IDisposable
     internal Task<string> ImportDataAsync(string source, CancellationToken cancellationToken = default) =>
         RunDataOperationAsync((suspend, stopped) => ClassIslandDataImporter.ImportAsync(source, dataDirectory,
             suspend, stopped, cancellationToken), cancellationToken);
+
+    internal async Task<string> ImportWithPreviewAsync(string source, Func<string, CancellationToken, Task<bool>> confirm,
+        CancellationToken cancellationToken)
+    {
+        // Dispose may synchronously wait on the UI thread while the prompt is queued there.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown.Token);
+        var token = linked.Token;
+        return await RunDataOperationAsync((suspend, stopped) => ClassIslandDataImporter.ImportAsync(source,
+            dataDirectory, suspend, stopped, token, preview => confirm(preview, token).WaitAsync(token)),
+            token).ConfigureAwait(false);
+    }
+
+    internal Task<string> InspectBackupAsync(string source, CancellationToken cancellationToken) =>
+        RunDataOperationAsync((_, _) => ClassIslandDataImporter.InspectBackupAsync(source, dataDirectory,
+            cancellationToken), cancellationToken);
 
     internal Task<string> CreateBackupAsync(CancellationToken cancellationToken) =>
         RunDataOperationAsync(async (suspend, _) =>
@@ -500,6 +516,7 @@ internal sealed class ClassIslandHost : IDisposable
 
     public void Dispose()
     {
+        shutdown.Cancel();
         operationGate.Wait();
         try { DisposeCore(); }
         finally { operationGate.Release(); }

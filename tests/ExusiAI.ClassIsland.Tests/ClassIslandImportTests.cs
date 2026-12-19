@@ -5,6 +5,76 @@ namespace ExusiAI.ClassIsland.Tests;
 public sealed class ClassIslandImportTests
 {
     [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task PreviewUsesStagedBytesAndDeclineLeavesLiveDataAlone(bool accept)
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = root.CreateSubdirectory("Data").FullName;
+        var source = root.CreateSubdirectory("Source").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(data, "Settings.json"), """{"old":true}""");
+            File.WriteAllText(Path.Combine(source, "Settings.json"), "{}");
+            var nested = Directory.CreateDirectory(Path.Combine(source, "Profiles", "nested"));
+            var file = Path.Combine(nested.FullName, "example.json");
+            File.WriteAllText(file, "{}");
+            var stopped = false;
+            var prompted = false;
+            var task = ClassIslandDataImporter.ImportAsync(source, data,
+                () => { stopped = true; return Task.CompletedTask; }, () => stopped, default, preview =>
+                {
+                    Assert.False(stopped);
+                    Assert.Contains("Profiles：1 个文件，2 字节", preview);
+                    Assert.Contains("Config：缺失，替换后将清空", preview);
+                    prompted = true;
+                    File.WriteAllText(file, "changed after staging");
+                    return Task.FromResult(accept);
+                });
+            if (accept)
+            {
+                var backup = await task;
+                Assert.Equal("{}", File.ReadAllText(Path.Combine(data, "Profiles", "nested", "example.json")));
+                Assert.Equal("""{"old":true}""", File.ReadAllText(Path.Combine(backup, "Settings.json")));
+            }
+            else
+            {
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+                Assert.Equal("""{"old":true}""", File.ReadAllText(Path.Combine(data, "Settings.json")));
+                Assert.Empty(ClassIslandDataImporter.ListBackups(data));
+            }
+            Assert.True(prompted);
+            Assert.Equal(accept, stopped);
+            Assert.Empty(root.GetDirectories("ClassIsland-import-*"));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Fact]
+    public async Task InspectionChecksLocalSnapshotAndDistinguishesEmptyFromMissing()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        var data = root.CreateSubdirectory("Data").FullName;
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(data, "Config"));
+            File.WriteAllText(Path.Combine(data, "Settings.json"), "{}");
+            var backup = await ClassIslandDataImporter.CreateBackupAsync(data, default);
+            var preview = await ClassIslandDataImporter.InspectBackupAsync(backup, data, default);
+            Assert.Contains("Config：空文件夹", preview);
+            Assert.Contains("Profiles：缺失", preview);
+            Assert.Equal(2, root.GetDirectories().Length);
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                ClassIslandDataImporter.InspectBackupAsync(data, data, default));
+            File.WriteAllText(Path.Combine(backup, "Settings.json"), "[]");
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                ClassIslandDataImporter.InspectBackupAsync(backup, data, default));
+            Assert.Equal("{}", File.ReadAllText(Path.Combine(data, "Settings.json")));
+        }
+        finally { root.Delete(true); }
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void InterruptedReplacementRestoresOriginalData(bool applying)
