@@ -13,6 +13,8 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="../ExusiAI.FileViewer.Integration.Tests/Fixtures/schedule.xlsx.gz.base64"
+          Link="Fixtures/schedule.xlsx.gz.base64" CopyToOutputDirectory="PreserveNewest" />
     <ProjectReference Include="..\..\src\ExusiAI.FileViewer.Core\ExusiAI.FileViewer.Core.csproj" />
   </ItemGroup>
 </Project>

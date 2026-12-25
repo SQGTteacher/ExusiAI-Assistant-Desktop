@@ -61,7 +61,18 @@ internal static class ViewerPackageProbe
             {
                 await CheckTextAsync(document, "PackageBodyMarker");
                 await CheckTextAsync(document, "PackageTableMarker");
-                checks.Add("DOCX paragraphs, table text and search");
+            }
+            var workbook = await ExtractAsync(fixtures, directory, "schedule.xlsx");
+            await using (var document = await new XlsxFileViewerProvider().OpenAsync(workbook, ViewerOpenOptions.Default, CancellationToken.None))
+            {
+                var sheets = (IWorkbookPreviewDocument)document;
+                sheets.SelectWorksheet(1);
+                Require((await ViewerSearchService.SearchAsync(document, "2026-09-01")).Length == 1, "XLSX date search failed.");
+                var csv = Path.Combine(directory, "schedule.csv");
+                await ViewerDocumentExporter.ExportAsync(document, csv);
+                Require((await File.ReadAllTextAsync(csv)).Contains("2026-09-01,08:30,92.8%,000042,27:15:00,", StringComparison.Ordinal),
+                    "XLSX display export failed.");
+                checks.Add("Open XML: DOCX paragraphs, table text and search, XLSX formatted cells, search and CSV export");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);

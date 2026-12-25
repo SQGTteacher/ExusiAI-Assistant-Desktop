@@ -12,6 +12,12 @@ Viewer 支持拖放单个文件打开，并提供办公软件常用操作：`Ctr
 
 当前支持 TXT、Markdown、RTF、CSV、DOC/DOCX、XLSX、PPT/PPTX、PDF 和本地视频。TXT/Markdown 提供基础编辑、原子保存、搜索、未保存更改保护及安全排版预览；XLSX 支持多工作表和分页读取，继续保持只读。
 
+### Excel 课表和成绩表
+
+预览与搜索使用当前工作表的显示值。常用日期统一显示为 YYYY-MM-DD，时间采用 24 小时制，累计时长可超过 24 小时。支持 1900 和 1904 日期系统、百分比、固定小数、千分位和补零编号。公式仅读取已有缓存，复杂条件格式和未识别的数字格式保留原值。
+
+在导出对话框的文件类型中，默认的「CSV 原始值」保留存储的数值，适合继续计算。「CSV 显示值」使用预览中的文字，例如将 0.92754 显示为 92.8%。CSV 不保存样式，重新用表格软件打开时，请将学号等带前导零的列按文本导入。
+
 PDF 使用 PDFium 按需渲染，支持连续阅读、缩放、页码跳转和按页全文搜索。搜索只提取文字，不生成整本位图；离开视口的页面释放 WPF 位图，保留页面位置，需要时重新渲染。扫描 PDF 没有 OCR。
 
 PPT、DOC、DOCX 的分页布局由可选本地 LibreOffice 转换为临时 PDF，再交给 PDFium 显示与搜索，可显示引擎支持的图片、表格、字号与分页。优先查找程序目录 `runtimes/libreoffice/program/soffice.exe`、已安装的 LibreOffice，以及 `EXUSIAI_LIBREOFFICE_PATH` 指定的完整路径。没有引擎时 DOC/DOCX 回退到既有受限文本预览；PPT 明确提示安装依赖。`settings.json` 的 `PreferOfficeLayout=false` 可让 Word 使用文本模式。转换采用私有临时配置、最高宏安全等级、禁止 Writer 自动更新链接、90 秒超时与取消时终止进程树，关闭文档删除临时文件。它是独立进程适配器，**不是操作系统安全沙箱**；静态分页不播放 PPT 内的动画或视频，也不保证与 Microsoft Office 像素一致。此版本不自动下载或安装 LibreOffice。
