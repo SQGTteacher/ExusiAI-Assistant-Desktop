@@ -56,7 +56,6 @@ internal sealed class FileViewerPage : UserControl, IDisposable
 
     private readonly RecentFilesStore recentFilesStore = new();
     private readonly ViewerSettings settings;
-    private readonly ObservableCollection<string> tableRows = [];
     private readonly ObservableCollection<SearchResultOption> searchResults = [];
     private readonly ObservableCollection<SlideThumbnailOption> slideThumbnails = [];
     private readonly ObservableCollection<MarkdownOutlineOption> markdownOutline = [];
@@ -176,7 +175,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         Visibility = Visibility.Collapsed
     };
 
-    private readonly ListBox tablePreview;
+    private readonly TablePreviewGrid tablePreview = new() { Visibility = Visibility.Collapsed };
     private readonly ListBox searchResultList;
     private readonly ListBox slideThumbnailList;
     private readonly ListBox markdownOutlineList;
@@ -237,7 +236,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private readonly Button pageViewButton = CreateSecondaryButton("页面视图");
     private readonly Button pageOrientationButton = CreateSecondaryButton("纵向页面");
     private readonly Button pageSpreadButton = CreateSecondaryButton("单页");
-    private readonly TextBox goToLineBox = new() { Width = 76, ToolTip = "输入文本行号并按 Enter" };
+    private readonly TextBox goToLineBox = new() { Name = "GoToLocation", Width = 76, ToolTip = "输入文本行号并按 Enter" };
     private readonly Border slideNavigationPane = new()
     {
         Width = 210,
@@ -292,6 +291,8 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private IAsyncEnumerator<TabularPage>? tablePages;
     private readonly SemaphoreSlim tableGate = new(1, 1);
     private int searchGeneration;
+    private CancellationTokenSource? tableJump;
+    private int tableJumpGeneration;
     private CancellationTokenSource? searchCancellation;
     private int currentSlideNumber;
     private bool disposed;
@@ -315,6 +316,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         Interval = TimeSpan.FromMilliseconds(250)
     };
     private Action? showHomeCommands;
+    private Action? showViewCommands;
     private Border? topBar;
     private Border? bottomBar;
     private Border? documentCanvas;
@@ -322,6 +324,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     public event EventHandler<string>? DocumentOpened;
     public event EventHandler? DocumentClosed;
     public bool HasDocument => document is not null;
+    internal bool CanGoToLocation => document is ITextPreviewDocument or ITabularPreviewDocument;
     public bool CanNavigateSlides => document is ISlidePreviewDocument or IPagedPreviewDocument;
 
     public FileViewerPage(ViewerSettings settings)
@@ -348,21 +351,6 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 await LoadNextPdfBatchAsync();
             await RefreshPdfViewportAsync();
         };
-
-        tablePreview = new ListBox
-        {
-            ItemsSource = tableRows,
-            FontFamily = new FontFamily("Cascadia Mono, Consolas"),
-            FontSize = 14,
-            BorderThickness = new Thickness(0),
-            Background = Brushes.Transparent,
-            Padding = new Thickness(18),
-            Visibility = Visibility.Collapsed,
-            HorizontalContentAlignment = HorizontalAlignment.Stretch
-        };
-        VirtualizingPanel.SetIsVirtualizing(tablePreview, true);
-        VirtualizingPanel.SetVirtualizationMode(tablePreview, VirtualizationMode.Recycling);
-        ScrollViewer.SetCanContentScroll(tablePreview, true);
 
         searchResultList = new ListBox
         {
@@ -474,14 +462,16 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         exportButton.Click += async (_, _) => await ExportCurrentDocumentAsync();
         printButton.Click += (_, _) => PrintCurrentView();
         loadMoreSlidesButton.Click += async (_, _) => await LoadMoreSlideThumbnailsAsync();
-        goToLineButton.Click += (_, _) => GoToTextLine();
+        goToLineButton.Click += async (_, _) => await GoToLocationAsync();
         markdownPreviewButton.Click += (_, _) => ToggleMarkdownPreview();
         pageViewButton.Click += (_, _) => TogglePagePreview();
         pageOrientationButton.Click += (_, _) => TogglePageOrientation();
         pageSpreadButton.Click += (_, _) => TogglePageSpread();
-        goToLineBox.KeyDown += (_, args) =>
+        goToLineBox.KeyDown += async (_, args) =>
         {
-            if (args.Key == Key.Enter) GoToTextLine();
+            if (args.Key != Key.Enter) return;
+            args.Handled = true;
+            await GoToLocationAsync();
         };
         reloadButton.IsEnabled = false;
         documentInfoButton.IsEnabled = false;
@@ -548,6 +538,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         cancelButton.Click += (_, _) =>
         {
             if (operationCancellation is not null) operationCancellation.Cancel();
+            else if (tableJump is not null) tableJump.Cancel();
             else if (searchCancellation is not null) searchCancellation.Cancel();
             else loadCancellation?.Cancel();
         };
@@ -721,6 +712,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         homeTabButton.Click += (_, _) => SelectRibbonTab(homeCommands, homeTabButton);
         viewTabButton.Click += (_, _) => SelectRibbonTab(viewCommands, viewTabButton);
         showHomeCommands = () => SelectRibbonTab(homeCommands, homeTabButton);
+        showViewCommands = () => SelectRibbonTab(viewCommands, viewTabButton);
         SelectRibbonTab(homeCommands, homeTabButton);
 
         topGrid.Children.Add(titleRow);
@@ -997,9 +989,10 @@ internal sealed class FileViewerPage : UserControl, IDisposable
 
     internal void FocusGoToLine()
     {
+        if (!CanGoToLocation) return;
         if (pagePreviewMode) SetPagePreviewMode(false);
         if (isMarkdownDocument && markdownPreviewMode) SetMarkdownPreviewMode(false);
-        if (textPreview.Visibility != Visibility.Visible) return;
+        showViewCommands?.Invoke();
         goToLineBox.Focus();
         goToLineBox.SelectAll();
     }
@@ -1056,7 +1049,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         textPreview.IsReadOnly = true;
         textPreviewFullyLoaded = false;
         isDirty = false;
-        tableRows.Clear();
+        tablePreview.Clear();
         slideTitle.Text = string.Empty;
         slideTitle.Visibility = Visibility.Collapsed;
         slideBody.Text = string.Empty;
@@ -1290,7 +1283,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         welcomeContent.Children.Insert(Math.Min(2, welcomeContent.Children.Count), notice);
         status.Text = message.Replace(Environment.NewLine, " ", StringComparison.Ordinal);
         DocumentClosed?.Invoke(this, EventArgs.Empty);
-        MessageBox.Show(message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (IsVisible) MessageBox.Show(message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private async Task<bool> LoadTextPreviewAsync(ITextPreviewDocument text, CancellationToken cancellationToken)
@@ -1359,9 +1352,9 @@ internal sealed class FileViewerPage : UserControl, IDisposable
             }
 
             var page = tablePages.Current;
-            foreach (var row in page.Rows) tableRows.Add(string.Join("  │  ", row));
+            tablePreview.Append(page);
 
-            status.Text = $"已加载 {tableRows.Count:N0} 行 · 分页读取 · 回收式虚拟化";
+            status.Text = $"已加载 {tablePreview.RowCount:N0} 行 · 分页读取 · 回收式虚拟化";
             loadMoreButton.Visibility = page.IsFinal ? Visibility.Collapsed : Visibility.Visible;
             loadMoreButton.IsEnabled = !page.IsFinal;
         }
@@ -1390,7 +1383,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             if (tablePages is not null) await tablePages.DisposeAsync();
             tablePages = null;
-            tableRows.Clear();
+            tablePreview.Clear();
             if (token.IsCancellationRequested) return;
             workbook.SelectWorksheet(index);
             tablePages = workbook.ReadPagesAsync(token).GetAsyncEnumerator(token);
@@ -1478,7 +1471,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         pagePreview.Zoom = Math.Clamp(zoom.Value / 15d * 100d, 5d, 500d);
         foreach (var image in FindPdfPageImages())
             image.LayoutTransform = new ScaleTransform(zoom.Value / 15d, zoom.Value / 15d);
-        tablePreview.FontSize = Math.Max(11, zoom.Value - 1);
+        tablePreview.CellFontSize = Math.Max(11, zoom.Value - 1);
         slideTitle.FontSize = Math.Max(24, zoom.Value + 15);
         slideTitle.LineHeight = slideTitle.FontSize * 1.3;
         slideBody.FontSize = Math.Max(16, zoom.Value + 5);
@@ -2107,7 +2100,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
             : textPreview.Visibility == Visibility.Visible
                 ? textPreview.Text
                 : tablePreview.Visibility == Visibility.Visible
-                    ? string.Join(Environment.NewLine, tableRows)
+                    ? tablePreview.PrintText(MaximumPrintCharacters)
                     : slideScroll.Visibility == Visibility.Visible
                         ? string.Join(Environment.NewLine + Environment.NewLine, new[] { slideTitle.Text, slideBody.Text }.Where(value => !string.IsNullOrWhiteSpace(value)))
                         : string.Empty;
@@ -2150,6 +2143,27 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             status.Text = $"打印失败：{exception.Message}";
         }
+    }
+
+    private Task GoToLocationAsync()
+    {
+        if (document is not ITabularPreviewDocument)
+        {
+            GoToTextLine();
+            return Task.CompletedTask;
+        }
+        if (TableCellAddress.TryParse(goToLineBox.Text, out var cell))
+        {
+            if (document is IWorkbookPreviewDocument && (cell.Row > 1_048_576 || cell.Column > 16_384))
+            {
+                status.Text = "工作表地址范围为 A1 至 XFD1048576。";
+                return Task.CompletedTask;
+            }
+            searchCancellation?.Cancel();
+            return NavigateTableCellAsync(cell, null);
+        }
+        status.Text = "请输入单元格地址，例如 B12 或 AA100。";
+        return Task.CompletedTask;
     }
 
     private void GoToTextLine()
@@ -2468,6 +2482,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         if (document is null || loadCancellation is null || string.IsNullOrWhiteSpace(searchBox.Text)) return;
 
         var generation = ++searchGeneration;
+        tableJump?.Cancel();
         searchCancellation?.Cancel();
         using var search = CancellationTokenSource.CreateLinkedTokenSource(loadCancellation.Token);
         searchCancellation = search;
@@ -2529,7 +2544,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         finally
         {
             if (ReferenceEquals(searchCancellation, search)) searchCancellation = null;
-            if (generation == searchGeneration) cancelButton.IsEnabled = operationCancellation is not null;
+            if (generation == searchGeneration) cancelButton.IsEnabled = operationCancellation is not null || tableJump is not null;
             UpdateDocumentCommandState();
         }
     }
@@ -2722,10 +2737,11 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         nextSearchButton.IsEnabled = searchResults.Count > 0;
         exportButton.IsEnabled = document is ITextPreviewDocument or ITabularPreviewDocument or ISlidePreviewDocument && operationCancellation is null;
         printButton.IsEnabled = hasDocument && document is not IPagedPreviewDocument and not ILocalVideoDocument && operationCancellation is null;
-        goToLineBox.IsEnabled = document is ITextPreviewDocument;
-        goToLineBox.Visibility = document is ITextPreviewDocument ? Visibility.Visible : Visibility.Collapsed;
-        goToLineButton.IsEnabled = document is ITextPreviewDocument;
-        goToLineButton.Visibility = document is ITextPreviewDocument ? Visibility.Visible : Visibility.Collapsed;
+        var canJump = CanGoToLocation;
+        goToLineBox.IsEnabled = goToLineButton.IsEnabled = canJump;
+        goToLineBox.Visibility = goToLineButton.Visibility = canJump ? Visibility.Visible : Visibility.Collapsed;
+        goToLineButton.Content = document is ITabularPreviewDocument ? "定位单元格" : "转到行";
+        goToLineBox.ToolTip = document is ITabularPreviewDocument ? "输入单元格地址，例如 B12（Ctrl+G）" : "输入文本行号并按 Enter";
         markdownPreviewButton.IsEnabled = isMarkdownDocument;
         markdownPreviewButton.Visibility = isMarkdownDocument ? Visibility.Visible : Visibility.Collapsed;
         loadMoreSlidesButton.IsEnabled = operationCancellation is null &&
@@ -2845,41 +2861,88 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 break;
 
             case ViewerSearchLocationKind.Row:
-                try { await WithTableReaderAsync(() => NavigateTableRowAsync(hit.PrimaryIndex), searchGeneration); }
-                catch (OperationCanceledException) { status.Text = "已取消定位。"; }
-                catch (Exception error) when (error is IOException or InvalidDataException or XmlException)
-                {
-                    status.Text = $"无法定位表格行：{error.Message}";
-                }
+                await NavigateTableCellAsync(new(hit.PrimaryIndex, hit.SecondaryIndex), searchGeneration);
                 break;
         }
     }
 
-    private async Task NavigateTableRowAsync(long oneBasedRow)
+    private async Task NavigateTableCellAsync(TableCellAddress cell, int? search)
     {
-        if (document is not ITabularPreviewDocument table || loadCancellation is null) return;
-
-        var token = loadCancellation.Token;
-        if (tablePages is not null) await tablePages.DisposeAsync();
-        if (token.IsCancellationRequested) return;
-        tablePages = table.ReadPagesAsync(token).GetAsyncEnumerator(token);
-        tableRows.Clear();
-
-        while (await tablePages.MoveNextAsync())
+        var generation = ++tableJumpGeneration;
+        tableJump?.Cancel();
+        try
         {
-            var page = tablePages.Current;
-            var first = page.StartRow + 1;
-            var last = page.StartRow + page.Rows.Length;
-            if (oneBasedRow < first || oneBasedRow > last) continue;
+            await WithTableReaderAsync(() => generation == tableJumpGeneration
+                ? LocateCellAsync(cell, search) : Task.CompletedTask, search);
+        }
+        catch (OperationCanceledException)
+        {
+            if (generation == tableJumpGeneration) status.Text = "已取消定位。";
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or XmlException)
+        {
+            status.Text = $"无法定位单元格：{error.Message}";
+        }
+    }
 
-            foreach (var row in page.Rows) tableRows.Add(string.Join("  │  ", row));
-            status.Text = $"第 {oneBasedRow:N0} 行 · 当前页 {first:N0}–{last:N0}";
-            loadMoreButton.Visibility = page.IsFinal ? Visibility.Collapsed : Visibility.Visible;
-            loadMoreButton.IsEnabled = !page.IsFinal;
+    private async Task LocateCellAsync(TableCellAddress cell, int? search)
+    {
+        if (document is not ITabularPreviewDocument || loadCancellation is null) return;
+        if (tablePreview.SelectCell(cell))
+        {
+            status.Text = $"已定位到 {cell}";
             return;
         }
 
-        status.Text = $"无法定位第 {oneBasedRow:N0} 行。";
+        var sheet = document is IWorkbookPreviewDocument workbook
+            ? workbook.WorksheetNames[workbook.ActiveWorksheetIndex] : null;
+        var owner = loadCancellation.Token;
+        using var jump = new CancellationTokenSource();
+        tableJump = jump;
+        cancelButton.IsEnabled = true;
+        var candidate = ReadForJumpAsync(document.Info.FilePath, sheet, cell, jump.Token, owner).GetAsyncEnumerator();
+        var adopted = false;
+        try
+        {
+            status.Text = $"正在定位 {cell}…";
+            var found = await Task.Run(async () => await candidate.MoveNextAsync());
+            owner.ThrowIfCancellationRequested();
+            jump.Token.ThrowIfCancellationRequested();
+            if (search.HasValue && search != searchGeneration) return;
+            if (!found)
+            {
+                status.Text = $"未找到 {cell}，保留当前视图。";
+                return;
+            }
+            // Once committed, cancellation of another jump must not invalidate this reader.
+            tableJump = null;
+            if (tablePages is not null) await tablePages.DisposeAsync();
+            tablePages = candidate;
+            adopted = true;
+            var page = candidate.Current;
+            tablePreview.Clear();
+            tablePreview.Append(page);
+            tablePreview.SelectCell(cell);
+            status.Text = $"已定位到 {cell}";
+            loadMoreButton.Visibility = page.IsFinal ? Visibility.Collapsed : Visibility.Visible;
+            loadMoreButton.IsEnabled = !page.IsFinal;
+        }
+        finally
+        {
+            tableJump = null;
+            cancelButton.IsEnabled = operationCancellation is not null || searchCancellation is not null;
+            if (!adopted) await candidate.DisposeAsync();
+        }
+    }
+
+    private async IAsyncEnumerable<TabularPage> ReadForJumpAsync(string path, string? sheet,
+        TableCellAddress cell, CancellationToken jump, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken owner)
+    {
+        // Keep the document cancellation link alive for all subsequent "load more" calls.
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(owner, jump);
+        await foreach (var page in TableNavigation.ReadFromCellAsync(Providers, path, sheet, cell,
+                           cancellationToken: linked.Token).ConfigureAwait(false))
+            yield return page;
     }
 
     private async Task PrewarmAdjacentSlidesAsync(
@@ -3253,7 +3316,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         loadingTextPreview = true;
         textPreview.Clear();
         loadingTextPreview = false;
-        tableRows.Clear();
+        tablePreview.Clear();
         searchResults.Clear();
         slideVisualCanvas.Children.Clear();
         slideBody.Text = string.Empty;
@@ -3394,7 +3457,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             ViewerSearchLocationKind.Page => $"第 {Hit.PrimaryIndex:N0} 页  ·  {Hit.Snippet}",
             ViewerSearchLocationKind.Slide => $"幻灯片 {Hit.PrimaryIndex:N0}  ·  {Hit.Snippet}",
-            ViewerSearchLocationKind.Row => $"第 {Hit.PrimaryIndex:N0} 行 / 第 {Hit.SecondaryIndex:N0} 列  ·  {Hit.Snippet}",
+            ViewerSearchLocationKind.Row => $"{new TableCellAddress(Hit.PrimaryIndex, Hit.SecondaryIndex)}  ·  {Hit.Snippet}",
             _ => $"字符 {Hit.PrimaryIndex + 1:N0}  ·  {Hit.Snippet}"
         };
     }

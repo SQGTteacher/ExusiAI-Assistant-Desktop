@@ -72,7 +72,13 @@ internal static class ViewerPackageProbe
                 await ViewerDocumentExporter.ExportAsync(document, csv);
                 Require((await File.ReadAllTextAsync(csv)).Contains("2026-09-01,08:30,92.8%,000042,27:15:00,", StringComparison.Ordinal),
                     "XLSX display export failed.");
-                checks.Add("Open XML: DOCX paragraphs, table text and search, XLSX formatted cells, search and CSV export");
+                await foreach (var batch in sheets.ReadPagesAsync())
+                {
+                    System.Windows.Application.Current.Dispatcher.Invoke(() => CheckTableGrid(batch));
+                    break;
+                }
+                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => CheckTableRibbonAsync(csv)).Task.Unwrap();
+                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export, WPF grid selection and Go To ribbon");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);
@@ -97,6 +103,51 @@ internal static class ViewerPackageProbe
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task CheckTableRibbonAsync(string csv)
+    {
+        var page = new FileViewerPage(new ViewerSettings(RememberRecentFiles: false));
+        try
+        {
+            await page.OpenFileAsync(csv);
+            if (!page.CanGoToLocation ||
+                System.Windows.LogicalTreeHelper.FindLogicalNode(page, "GoToLocation") is not System.Windows.Controls.TextBox box ||
+                box.Parent is not System.Windows.Controls.Panel group)
+                throw new InvalidOperationException("CSV navigation box missing.");
+
+            // No HWND in the package probe. Check the ribbon state and selection, not OS keyboard focus.
+            Require(group.Visibility == System.Windows.Visibility.Collapsed, "Expected the initial Home ribbon.");
+            box.Text = "B12";
+            page.FocusGoToLine();
+            Require(group.Visibility == System.Windows.Visibility.Visible && box.Visibility == System.Windows.Visibility.Visible &&
+                box.IsEnabled && box.SelectedText == "B12", "Go To did not reveal and select the address.");
+            page.FocusSearch();
+            Require(group.Visibility == System.Windows.Visibility.Collapsed, "Find did not restore the Home ribbon.");
+        }
+        finally { await page.ReleaseResourcesAsync(); }
+    }
+
+    private static void CheckTableGrid(TabularPage page)
+    {
+        var table = new TablePreviewGrid();
+        table.Append(page);
+        table.Measure(new System.Windows.Size(900, 480));
+        table.Arrange(new System.Windows.Rect(0, 0, 900, 480));
+        table.UpdateLayout();
+        Require(table.SelectCell(new(2, 3)) && table.SelectedAddress == "C2" && table.SelectedValue == "92.8%",
+            "Grid did not select the formatted percentage.");
+        table.Append(new TabularPage(2, [System.Collections.Immutable.ImmutableArray.CreateRange(
+            Enumerable.Repeat("", 64).Append("wide"))], true) { SourceRows = [10000] });
+        Require(table.VisibleColumnCount == 64 && table.SelectCell(new(10000, 65)) &&
+            table.SelectedAddress == "BM10000" && table.SelectedValue == "wide" && table.VisibleColumnCount == 1,
+            "Grid did not switch column groups for a sparse row.");
+        Require(!table.SelectCell(new(5, 1)) && table.SelectedValue == "wide" &&
+            table.SelectCell(new(2, 1)) && table.SelectedValue == "2026-09-01",
+            "Missing row or return to first column group changed the wrong selection.");
+        table.Clear();
+        Require(table.RowCount == 0 && table.VisibleColumnCount == 0 && table.SelectedValue.Length == 0,
+            "Grid retained the previous worksheet.");
     }
 
     private static async Task CheckTextAsync(ViewerDocument document, string marker)
