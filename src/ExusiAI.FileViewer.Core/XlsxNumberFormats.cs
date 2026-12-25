@@ -143,9 +143,11 @@ internal sealed class XlsxNumberFormats
         if (number is < 0 or >= 3_000_000) return raw;
         if (kind == Kind.Date) return Date((int)number) ?? raw;
         var minutePrecision = kind is Kind.HourMinute or Kind.DateMinute;
-        var units = minutePrecision ? 1440 : 86400;
-        var total = (long)decimal.Round(number * units, 0, MidpointRounding.AwayFromZero);
-        var seconds = minutePrecision ? total * 60 : total;
+        // Hide seconds at minute precision. Normalize sub-millisecond serial noise first
+        // so a stored 0.3333333333333333 still reads as 08:00, not 07:59.
+        var seconds = minutePrecision
+            ? (long)decimal.Round(number * 86_400_000m, 0, MidpointRounding.AwayFromZero) / 1000
+            : (long)decimal.Round(number * 86_400m, 0, MidpointRounding.AwayFromZero);
         var hours = kind == Kind.Elapsed ? seconds / 3600 : seconds / 3600 % 24;
         var minutes = seconds / 60 % 60;
         var time = kind switch
@@ -155,7 +157,7 @@ internal sealed class XlsxNumberFormats
             _ => FormattableString.Invariant($"{hours:00}:{minutes:00}:{seconds % 60:00}")
         };
         if (kind is not (Kind.DateMinute or Kind.DateSecond)) return time;
-        return Date((int)(total / units)) is { } day ? $"{day} {time}" : raw;
+        return Date((int)(seconds / 86_400)) is { } day ? $"{day} {time}" : raw;
     }
 
     private string? Date(int serial)
