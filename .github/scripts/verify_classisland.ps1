@@ -51,6 +51,13 @@ try {
     if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath (Join-Path $outputPath 'result.txt'))) {
         throw ('ClassIsland verification failed (PID {0}, exit code 0x{1:X8}).' -f $process.Id, $process.ExitCode)
     }
+    # The process may return success even if an async weather callback ran after host disposal.
+    foreach ($log in Get-ChildItem -LiteralPath $outputPath -Recurse -File -Filter '*.log') {
+        $content = Get-Content -LiteralPath $log.FullName -Raw
+        if ($content -match 'System\.ObjectDisposedException:[^\r\n]*(?:\r?\n[^\r\n]*){0,10}ClassIsland\.Services\.WeatherService\.') {
+            throw "Weather service accessed a disposed dependency. See $($log.Name)."
+        }
+    }
     Get-Content -LiteralPath (Join-Path $outputPath 'result.txt')
 } catch {
     $events = Get-WinEvent -FilterHashtable @{

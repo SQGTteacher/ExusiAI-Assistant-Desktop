@@ -36,6 +36,7 @@ public class WebRequestHelper(Uri? baseUri = null, bool phainon = false)
     public async Task<T> GetJson<T>(Uri uri, int retries = 3, CancellationToken? cancellationToken = null,
         bool verifySign = false, string? publicKey = null) where T : class
     {
+        cancellationToken?.ThrowIfCancellationRequested();
         var logger = IAppHost.TryGetService<ILogger<WebRequestHelper>>();
         cancellationToken ??= CancellationToken.None;
         if (retries > MaxRetries)
@@ -54,7 +55,7 @@ public class WebRequestHelper(Uri? baseUri = null, bool phainon = false)
                 {
                     var signUri = new UriBuilder(uri);
                     signUri.Path += ".sig";
-                    var sign = await HttpClient.GetByteArrayAsync(signUri.Uri, CancellationToken.None);
+                    var sign = await HttpClient.GetByteArrayAsync(signUri.Uri, cancellationToken.Value);
                     var valid = DetachedSignatureProcessor.VerifyDetachedSignature(data, sign, publicKey);
                     if (!valid)
                     {
@@ -77,13 +78,14 @@ public class WebRequestHelper(Uri? baseUri = null, bool phainon = false)
             }
             catch (Exception ex)
             {
+                cancellationToken.Value.ThrowIfCancellationRequested();
                 innerException = ex;
                 logger?.LogWarning(ex, "Json GET 请求失败（第 {} 次重试）{}", i, uri);
                 retryTime *= 2;
                 var realRetryTime = retryTime + retryTime * RandomNumberGenerator.GetInt32(0, 500) / 1000;
                 if (i < retries)
                 {
-                    await Task.Run(() => cancellationToken.Value.WaitHandle.WaitOne(realRetryTime), cancellationToken.Value);
+                    await Task.Delay(realRetryTime, cancellationToken.Value);
                 }
             }
         }

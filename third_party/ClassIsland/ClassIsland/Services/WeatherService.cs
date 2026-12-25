@@ -30,6 +30,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
     private IDataTemplate? _selectedWeatherIconTemplate;
     private readonly Dictionary<string, RuleRegistryInfo.HandleDelegate> _ruleHandlers;
     private bool _disposed;
+    private readonly WeatherRequestLifetime requests;
     private SettingsService SettingsService { get; }
 
     private Settings Settings => SettingsService.Settings;
@@ -54,8 +55,10 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
 
     public bool IsPosUpdated { get; set; } = false;
 
-    public WeatherService(SettingsService settingsService, ILogger<WeatherService> logger, IRulesetService rulesetService, ILocationService locationService)
+    public WeatherService(SettingsService settingsService, ILogger<WeatherService> logger, IRulesetService rulesetService, ILocationService locationService,
+        IHostApplicationLifetime lifetime)
     {
+        requests = new WeatherRequestLifetime(lifetime.ApplicationStopping);
         Logger = logger;
         RulesetService = rulesetService;
         LocationService = locationService;
@@ -247,20 +250,24 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         await QueryWeatherWithResultAsync();
     }
 
+    private static WeatherQueryResult StoppedResult() => new() { ErrorMessage = "天气服务已停止。" };
+
     public async Task<WeatherQueryResult> QueryWeatherWithResultAsync()
     {
+        if (requests.Stopped) return StoppedResult();
         var result = new WeatherQueryResult();
         if (!IsPosUpdated && Settings.AutoRefreshWeatherLocation)
         {
             IsPosUpdated = true;
             try
             {
-                var pos = await LocationService.GetLocationAsync();
+                var pos = await requests.ReadAsync(_ => LocationService.GetLocationAsync());
                 Settings.WeatherLongitude = Math.Round(pos.Longitude, 4);
                 Settings.WeatherLatitude = Math.Round(pos.Latitude, 4);
             }
             catch (Exception exception)
             {
+                if (requests.Stopped) return StoppedResult();
                 Logger.LogError(exception, "无法获取当前位置");
             }
         }
@@ -299,7 +306,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
                     {
                         var uri = $"{Schema}://weatherapi.market.xiaomi.com/wtr-v3/location/city/geo?longitude={lon}&latitude={lat}&locale=zh_cn";
                         Logger.LogInformation("获取城市信息： {}", uri);
-                        var cityInfoList = await WebRequestHelper.Default.GetJson<List<CityInfo>>(new Uri(uri));
+                        var cityInfoList = await requests.ReadAsync(token => WebRequestHelper.Default.GetJson<List<CityInfo>>(new Uri(uri), cancellationToken: token));
                         var cityInfo = cityInfoList.FirstOrDefault();
                         Logger.LogDebug("城市信息: Count={Count}, Status={Status}, FirstLocationKey={LocationKey}, FirstName={Name}, FirstAffiliation={Affiliation}, FirstLongitude={Longitude}, FirstLatitude={Latitude}",
                             cityInfoList?.Count ?? 0, cityInfo?.Status, cityInfo?.LocationKey, cityInfo?.Name, cityInfo?.Affiliation, cityInfo?.Longitude,
@@ -335,7 +342,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
                 // CityId
                 var uri = $"{Schema}://weatherapi.market.xiaomi.com/wtr-v3/location/city/info?locationKey={Settings.CityId}&locale=zh_cn";
                 Logger.LogInformation("获取城市信息： {}", uri);
-                var cityInfoList = await WebRequestHelper.Default.GetJson<List<CityInfo>>(new Uri(uri));
+                var cityInfoList = await requests.ReadAsync(token => WebRequestHelper.Default.GetJson<List<CityInfo>>(new Uri(uri), cancellationToken: token));
                 var cityInfo = cityInfoList.FirstOrDefault();
                 Logger.LogTrace("城市信息: Count={Count}, FirstLocationKey={LocationKey}, FirstName={Name}, FirstAffiliation={Affiliation}",
                     cityInfoList?.Count ?? 0, cityInfo?.LocationKey, cityInfo?.Name, cityInfo?.Affiliation);
@@ -354,6 +361,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         }
         catch (Exception ex)
         {
+            if (requests.Stopped) return StoppedResult();
             Logger.LogError(ex, "获取城市信息失败。");
             result.ErrorMessage = ex.Message;
             return result;
@@ -367,7 +375,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
             var uri =
                 $"{Schema}://weatherapi.market.xiaomi.com/wtr-v3/weather/all?latitude={cityLatitude}&longitude={cityLongitude}&locationKey={Uri.EscapeDataString(Settings.CityId)}&days=15&appKey=weather20151024&sign=zUFJoAR2ZVrDy1vF3D07&isGlobal=false&locale=zh_cn";
             Logger.LogInformation("获取天气信息： {}", uri);
-            var info = await WebRequestHelper.Default.GetJson<WeatherInfo>(new Uri(uri));
+            var info = await requests.ReadAsync(token => WebRequestHelper.Default.GetJson<WeatherInfo>(new Uri(uri), cancellationToken: token));
 
             // 排除天气预警
             var validExclusions = Settings.ExcludedWeatherAlerts
@@ -399,13 +407,14 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         }
         catch (Exception ex)
         {
+            if (requests.Stopped) return StoppedResult();
             Logger.LogError(ex, "获取天气信息失败。");
             result.IsSuccess = false;
             result.ErrorMessage = ex.Message;
         }
         finally
         {
-            RulesetService.NotifyStatusChanged();
+            if (!requests.Stopped) RulesetService.NotifyStatusChanged();
         }
 
         return result;
@@ -436,7 +445,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         {
             Logger.LogInformation("{}： {}", logText, uri);
 
-            var cityInfoList = await WebRequestHelper.Default.GetJson<List<CityInfo>>(uri);
+            var cityInfoList = await requests.ReadAsync(token => WebRequestHelper.Default.GetJson<List<CityInfo>>(uri, cancellationToken: token));
             
             var cities = cityInfoList?.Select(cityInfo => new City
             {
@@ -448,7 +457,7 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "{}失败。", logText);
+            if (!requests.Stopped) Logger.LogError(ex, "{}失败。", logText);
             return [];
         }
     }
@@ -477,6 +486,8 @@ public class WeatherService : ObservableRecipient, IHostedService, IWeatherServi
         }
 
         _disposed = true;
+        requests.Dispose();
+        UpdateTimer.Tick -= UpdateTimerOnTick;
         UpdateTimer.Stop();
         SettingsService.Settings.PropertyChanged -= SettingsOnPropertyChanged;
         foreach (var (ruleId, handler) in _ruleHandlers)
