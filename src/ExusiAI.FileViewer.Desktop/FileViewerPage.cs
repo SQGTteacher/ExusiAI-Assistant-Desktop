@@ -290,6 +290,9 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private CancellationTokenSource? pageNavigationCancellation;
     private ViewerDocument? document;
     private IAsyncEnumerator<TabularPage>? tablePages;
+    private readonly SemaphoreSlim tableGate = new(1, 1);
+    private int searchGeneration;
+    private CancellationTokenSource? searchCancellation;
     private int currentSlideNumber;
     private bool disposed;
     private bool changingWorksheet;
@@ -432,7 +435,12 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         worksheetBox.SelectionChanged += async (_, _) =>
         {
             if (changingWorksheet || worksheetBox.SelectedIndex < 0) return;
-            await SelectWorksheetAsync(worksheetBox.SelectedIndex);
+            var index = worksheetBox.SelectedIndex;
+            searchGeneration++;
+            searchCancellation?.Cancel();
+            searchResults.Clear();
+            searchPane.Visibility = Visibility.Collapsed;
+            await WithTableReaderAsync(() => SelectWorksheetAsync(index));
         };
 
         foreach (var button in new[]
@@ -540,12 +548,13 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         cancelButton.Click += (_, _) =>
         {
             if (operationCancellation is not null) operationCancellation.Cancel();
+            else if (searchCancellation is not null) searchCancellation.Cancel();
             else loadCancellation?.Cancel();
         };
 
         loadMoreButton.Visibility = Visibility.Collapsed;
         loadMoreButton.IsEnabled = false;
-        loadMoreButton.Click += async (_, _) => await LoadNextTablePageAsync();
+        loadMoreButton.Click += async (_, _) => await WithTableReaderAsync(LoadNextTablePageAsync);
 
         previousSlideButton.Visibility = Visibility.Collapsed;
         nextSlideButton.Visibility = Visibility.Collapsed;
@@ -1191,7 +1200,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                     worksheetBox.Visibility = Visibility.Visible;
                     changingWorksheet = false;
                     tablePages = workbook.ReadPagesAsync(loadCancellation.Token).GetAsyncEnumerator(loadCancellation.Token);
-                    await LoadNextTablePageAsync();
+                    await WithTableReaderAsync(LoadNextTablePageAsync);
                     break;
 
                 case IPagedPreviewDocument paged:
@@ -1214,7 +1223,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                     tablePreview.Visibility = Visibility.Visible;
                     loadMoreButton.Visibility = Visibility.Visible;
                     tablePages = table.ReadPagesAsync(loadCancellation.Token).GetAsyncEnumerator(loadCancellation.Token);
-                    await LoadNextTablePageAsync();
+                    await WithTableReaderAsync(LoadNextTablePageAsync);
                     break;
 
                 case ISlidePreviewDocument:
@@ -1316,6 +1325,25 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         return complete;
     }
 
+    // Reading and disposing an async page iterator must never overlap, including during search jumps.
+    private async Task WithTableReaderAsync(Func<Task> action, int? search = null)
+    {
+        var owner = loadCancellation;
+        if (owner is null) return;
+        await tableGate.WaitAsync();
+        try
+        {
+            if (owner != loadCancellation || owner.IsCancellationRequested || (search.HasValue && search != searchGeneration)) return;
+            worksheetBox.IsEnabled = false;
+            await action();
+        }
+        finally
+        {
+            worksheetBox.IsEnabled = true;
+            tableGate.Release();
+        }
+    }
+
     private async Task LoadNextTablePageAsync()
     {
         if (tablePages is null) return;
@@ -1341,8 +1369,9 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             status.Text = "已取消加载。";
         }
-        catch (InvalidDataException exception)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or XmlException)
         {
+            loadMoreButton.Visibility = Visibility.Collapsed;
             status.Text = $"表格被安全拒绝：{exception.Message}";
         }
         finally
@@ -1355,14 +1384,16 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private async Task SelectWorksheetAsync(int index)
     {
         if (document is not IWorkbookPreviewDocument workbook || loadCancellation is null) return;
+        var token = loadCancellation.Token;
         changingWorksheet = true;
         try
         {
             if (tablePages is not null) await tablePages.DisposeAsync();
             tablePages = null;
             tableRows.Clear();
+            if (token.IsCancellationRequested) return;
             workbook.SelectWorksheet(index);
-            tablePages = workbook.ReadPagesAsync(loadCancellation.Token).GetAsyncEnumerator(loadCancellation.Token);
+            tablePages = workbook.ReadPagesAsync(token).GetAsyncEnumerator(token);
             loadMoreButton.Visibility = Visibility.Visible;
             await LoadNextTablePageAsync();
             documentMeta.Text = $"XLSX · {workbook.WorksheetNames[index]} · 工作表 {index + 1:N0} / {workbook.WorksheetNames.Count:N0}";
@@ -2007,12 +2038,15 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         }
 
         var tabular = document is ITabularPreviewDocument;
+        var spreadsheet = document is IWorkbookPreviewDocument;
         var baseName = Path.GetFileNameWithoutExtension(document.Info.FilePath);
         var dialog = new SaveFileDialog
         {
             Title = "导出安全提取内容",
             FileName = baseName + "-export" + (tabular ? ".csv" : ".txt"),
-            Filter = tabular ? "CSV 文件|*.csv" : "纯文本|*.txt",
+            Filter = spreadsheet
+                ? "CSV 原始值（保留数值精度）|*.csv|CSV 显示值（与预览一致）|*.csv"
+                : tabular ? "CSV 文件|*.csv" : "纯文本|*.txt",
             AddExtension = true,
             OverwritePrompt = true
         };
@@ -2033,6 +2067,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
             {
                 await using var exportDocument = await Providers.OpenAsync(
                     document.Info.FilePath,
+                    spreadsheet ? ViewerOpenOptions.Default with { UseSpreadsheetDisplayValues = dialog.FilterIndex == 2 } : null,
                     cancellationToken: operation.Token);
                 if (document is IWorkbookPreviewDocument currentWorkbook &&
                     exportDocument is IWorkbookPreviewDocument exportWorkbook)
@@ -2048,7 +2083,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             status.Text = "已取消导出，临时文件已清理。";
         }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or InvalidDataException or XmlException or NotSupportedException)
         {
             status.Text = $"导出失败：{exception.Message}";
             MessageBox.Show($"无法导出文档内容。\n\n{exception.Message}", "ExusiAI Viewer", MessageBoxButton.OK, MessageBoxImage.Error);
@@ -2432,6 +2467,11 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     {
         if (document is null || loadCancellation is null || string.IsNullOrWhiteSpace(searchBox.Text)) return;
 
+        var generation = ++searchGeneration;
+        searchCancellation?.Cancel();
+        using var search = CancellationTokenSource.CreateLinkedTokenSource(loadCancellation.Token);
+        searchCancellation = search;
+        var token = search.Token;
         searchResults.Clear();
         searchPane.Visibility = Visibility.Collapsed;
         documentInfoPane.Visibility = Visibility.Collapsed;
@@ -2453,7 +2493,8 @@ internal sealed class FileViewerPage : UserControl, IDisposable
 
             await using var searchDocument = await Providers.OpenAsync(
                 document.Info.FilePath,
-                cancellationToken: loadCancellation.Token);
+                cancellationToken: token);
+            if (generation != searchGeneration) return;
             if (document is IWorkbookPreviewDocument currentWorkbook &&
                 searchDocument is IWorkbookPreviewDocument searchWorkbook)
             {
@@ -2464,7 +2505,9 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 searchDocument,
                 searchBox.Text.Trim(),
                 50,
-                loadCancellation.Token);
+                token);
+            if (generation != searchGeneration) return;
+            token.ThrowIfCancellationRequested();
 
             timer.Stop();
 
@@ -2477,15 +2520,16 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         }
         catch (OperationCanceledException)
         {
-            status.Text = "已取消搜索。";
+            if (generation == searchGeneration) status.Text = "已取消搜索。";
         }
         catch (Exception exception) when (exception is IOException or InvalidDataException or XmlException)
         {
-            status.Text = $"搜索被安全终止：{exception.Message}";
+            if (generation == searchGeneration) status.Text = $"搜索被安全终止：{exception.Message}";
         }
         finally
         {
-            cancelButton.IsEnabled = false;
+            if (ReferenceEquals(searchCancellation, search)) searchCancellation = null;
+            if (generation == searchGeneration) cancelButton.IsEnabled = operationCancellation is not null;
             UpdateDocumentCommandState();
         }
     }
@@ -2801,7 +2845,12 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 break;
 
             case ViewerSearchLocationKind.Row:
-                await NavigateTableRowAsync(hit.PrimaryIndex);
+                try { await WithTableReaderAsync(() => NavigateTableRowAsync(hit.PrimaryIndex), searchGeneration); }
+                catch (OperationCanceledException) { status.Text = "已取消定位。"; }
+                catch (Exception error) when (error is IOException or InvalidDataException or XmlException)
+                {
+                    status.Text = $"无法定位表格行：{error.Message}";
+                }
                 break;
         }
     }
@@ -2810,8 +2859,10 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     {
         if (document is not ITabularPreviewDocument table || loadCancellation is null) return;
 
+        var token = loadCancellation.Token;
         if (tablePages is not null) await tablePages.DisposeAsync();
-        tablePages = table.ReadPagesAsync(loadCancellation.Token).GetAsyncEnumerator(loadCancellation.Token);
+        if (token.IsCancellationRequested) return;
+        tablePages = table.ReadPagesAsync(token).GetAsyncEnumerator(token);
         tableRows.Clear();
 
         while (await tablePages.MoveNextAsync())
@@ -3188,8 +3239,14 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         loadCancellation?.Dispose();
         loadCancellation = null;
 
-        if (tablePages is not null) await tablePages.DisposeAsync();
-        tablePages = null;
+        searchGeneration++;
+        await tableGate.WaitAsync();
+        try
+        {
+            if (tablePages is not null) await tablePages.DisposeAsync();
+            tablePages = null;
+        }
+        finally { tableGate.Release(); }
 
         if (document is not null) await document.DisposeAsync();
         document = null;

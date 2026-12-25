@@ -20,13 +20,15 @@ public sealed class XlsxFileViewerProvider : IFileViewerProvider
         var info = SafeFileAccess.Inspect(filePath, options);
 
         IReadOnlyList<XlsxWorksheet> worksheets;
+        bool date1904;
+        string? stylesPart;
         using (var package = OpenXmlPackageGuard.Open(info, options))
         {
-            worksheets = XlsxPackageReader.ReadWorksheets(package);
+            worksheets = XlsxPackageReader.ReadWorksheets(package, out date1904, out stylesPart);
             using var worksheetReader = package.OpenRequiredXml(worksheets[0].PartName);
         }
 
-        ViewerDocument document = new StreamingXlsxDocument(info, options, worksheets);
+        ViewerDocument document = new StreamingXlsxDocument(info, options, worksheets, date1904, stylesPart);
         return ValueTask.FromResult(document);
     }
 }
@@ -36,11 +38,14 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
     private readonly FileInfo file;
     private readonly ViewerOpenOptions options;
     private readonly IReadOnlyList<XlsxWorksheet> worksheets;
+    private readonly bool date1904;
+    private readonly string? stylesPart;
     private int activeWorksheetIndex;
     private int reading;
     private bool disposed;
 
-    internal StreamingXlsxDocument(FileInfo file, ViewerOpenOptions options, IReadOnlyList<XlsxWorksheet> worksheets)
+    internal StreamingXlsxDocument(FileInfo file, ViewerOpenOptions options, IReadOnlyList<XlsxWorksheet> worksheets,
+        bool date1904, string? stylesPart)
         : base(new(
             file.FullName,
             file.Name,
@@ -50,11 +55,16 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
             true,
             ImmutableArray.Create(
                 "支持在工作簿内切换工作表；每次仅流式读取当前工作表，避免一次加载整本工作簿。",
+                options.UseSpreadsheetDisplayValues
+                    ? "常用日期、时间、百分比和数字格式已转换为显示值，复杂格式保留原值。导出 CSV 时可选择原值或显示值。"
+                    : "数字按文件原值读取，日期、时间及百分比不转换。",
                 "公式不会执行，仅显示文件中已有的缓存结果；复杂样式、合并单元格、图表、批注、宏和外部链接不渲染或执行。")))
     {
         this.file = file;
         this.options = options;
         this.worksheets = worksheets;
+        this.date1904 = date1904;
+        this.stylesPart = stylesPart;
     }
 
     public IReadOnlyList<string> WorksheetNames => worksheets.Select(x => x.Name).ToArray();
@@ -78,6 +88,8 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
         {
             var worksheet = worksheets[activeWorksheetIndex];
             using var package = OpenXmlPackageGuard.Open(file, options);
+            var formats = await XlsxNumberFormats.ReadAsync(package,
+                options.UseSpreadsheetDisplayValues ? stylesPart : null, date1904, cancellationToken).ConfigureAwait(false);
             var sharedStrings = await XlsxPackageReader.ReadSharedStringsAsync(package, options, cancellationToken).ConfigureAwait(false);
             using var reader = package.OpenRequiredXml(worksheet.PartName);
 
@@ -95,7 +107,7 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
                     continue;
                 }
 
-                page.Add(await XlsxPackageReader.ReadRowAsync(reader, sharedStrings, options).ConfigureAwait(false));
+                page.Add(await XlsxPackageReader.ReadRowAsync(reader, sharedStrings, formats, options, cancellationToken).ConfigureAwait(false));
                 rowCount++;
 
                 if (page.Count != options.SpreadsheetRowsPerPage)
@@ -130,20 +142,24 @@ internal static class XlsxPackageReader
     private const string PackageRelationshipNamespace = "http://schemas.openxmlformats.org/package/2006/relationships";
     private const string WorksheetRelationshipSuffix = "/worksheet";
 
-    public static IReadOnlyList<XlsxWorksheet> ReadWorksheets(OpenXmlPackageGuard package)
+    public static IReadOnlyList<XlsxWorksheet> ReadWorksheets(OpenXmlPackageGuard package,
+        out bool date1904, out string? stylesPart)
     {
-        var relationships = ReadWorkbookRelationships(package);
+        date1904 = false;
+        var relationships = ReadWorkbookRelationships(package, out stylesPart);
         using var reader = package.OpenRequiredXml("xl/workbook.xml");
         var worksheets = new List<XlsxWorksheet>();
 
         while (reader.Read())
         {
             if (reader.NodeType != XmlNodeType.Element ||
-                reader.LocalName != "sheet" ||
-                reader.NamespaceURI != SpreadsheetNamespace)
+                reader.NamespaceURI != SpreadsheetNamespace) continue;
+            if (reader.LocalName == "workbookPr" && reader.Depth == 1)
             {
+                date1904 = reader.GetAttribute("date1904") is "1" or "true";
                 continue;
             }
+            if (reader.LocalName != "sheet") continue;
 
             var name = reader.GetAttribute("name");
             var relationshipId = reader.GetAttribute("id", OfficeRelationshipNamespace);
@@ -161,8 +177,10 @@ internal static class XlsxPackageReader
         return worksheets;
     }
 
-    private static Dictionary<string, string> ReadWorkbookRelationships(OpenXmlPackageGuard package)
+    private static Dictionary<string, string> ReadWorkbookRelationships(OpenXmlPackageGuard package,
+        out string? stylesPart)
     {
+        stylesPart = "xl/styles.xml";
         var relationships = new Dictionary<string, string>(StringComparer.Ordinal);
         using var reader = package.OpenRequiredXml("xl/_rels/workbook.xml.rels");
 
@@ -179,6 +197,14 @@ internal static class XlsxPackageReader
             var type = reader.GetAttribute("Type");
             var target = reader.GetAttribute("Target");
             var targetMode = reader.GetAttribute("TargetMode");
+
+            if (type == OfficeRelationshipNamespace + "/styles")
+            {
+                stylesPart = string.IsNullOrWhiteSpace(target) ||
+                    string.Equals(targetMode, "External", StringComparison.OrdinalIgnoreCase)
+                    ? null : ResolveWorkbookTarget(target);
+                continue;
+            }
 
             if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(target) ||
                 string.Equals(targetMode, "External", StringComparison.OrdinalIgnoreCase) ||
@@ -269,7 +295,9 @@ internal static class XlsxPackageReader
     public static async ValueTask<ImmutableArray<string>> ReadRowAsync(
         XmlReader worksheetReader,
         ImmutableArray<string> sharedStrings,
-        ViewerOpenOptions options)
+        XlsxNumberFormats formats,
+        ViewerOpenOptions options,
+        CancellationToken cancellationToken)
     {
         using var rowReader = worksheetReader.ReadSubtree();
         var cells = new SortedDictionary<int, string>();
@@ -277,6 +305,7 @@ internal static class XlsxPackageReader
 
         while (await rowReader.ReadAsync().ConfigureAwait(false))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (rowReader.NodeType != XmlNodeType.Element ||
                 rowReader.LocalName != "c" ||
                 rowReader.NamespaceURI != SpreadsheetNamespace)
@@ -291,7 +320,7 @@ internal static class XlsxPackageReader
             if (column < 0 || column >= options.MaximumSpreadsheetColumns)
                 throw new FileRejectedException($"XLSX row exceeds the {options.MaximumSpreadsheetColumns:N0}-column safety limit.");
 
-            cells[column] = await ReadCellAsync(rowReader, sharedStrings, options).ConfigureAwait(false);
+            cells[column] = await ReadCellAsync(rowReader, sharedStrings, formats, options).ConfigureAwait(false);
         }
 
         if (cells.Count == 0)
@@ -304,9 +333,11 @@ internal static class XlsxPackageReader
         return row.ToImmutable();
     }
 
-    private static async ValueTask<string> ReadCellAsync(XmlReader worksheetReader, ImmutableArray<string> sharedStrings, ViewerOpenOptions options)
+    private static async ValueTask<string> ReadCellAsync(XmlReader worksheetReader,
+        ImmutableArray<string> sharedStrings, XlsxNumberFormats formats, ViewerOpenOptions options)
     {
         var cellType = worksheetReader.GetAttribute("t");
+        var style = worksheetReader.GetAttribute("s");
         using var cellReader = worksheetReader.ReadSubtree();
         string? rawValue = null;
         StringBuilder? inlineText = null;
@@ -355,6 +386,11 @@ internal static class XlsxPackageReader
         if (value.Length > options.MaximumCsvFieldCharacters)
             throw new FileRejectedException("XLSX cell text exceeds the configured cell text safety limit.");
 
+        if (cellType is null or "n" && rawValue is not null)
+        {
+            var display = formats.Display(value, style);
+            if (display.Length <= options.MaximumCsvFieldCharacters) return display;
+        }
         return value;
     }
 
@@ -365,6 +401,8 @@ internal static class XlsxPackageReader
 
         foreach (var character in reference)
         {
+            if (column > int.MaxValue)
+                throw new FileRejectedException("XLSX 单元格列号过大。");
             if (character is >= 'A' and <= 'Z')
             {
                 column = checked(column * 26 + (character - 'A' + 1));

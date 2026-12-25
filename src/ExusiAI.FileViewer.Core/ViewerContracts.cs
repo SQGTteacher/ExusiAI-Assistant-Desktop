@@ -27,6 +27,7 @@ public sealed record ViewerOpenOptions
     public int CsvRowsPerPage { get; init; } = 256;
     public int MaximumCsvFieldsPerRow { get; init; } = 16_384;
     public int MaximumCsvFieldCharacters { get; init; } = 1 * 1024 * 1024;
+    public bool UseSpreadsheetDisplayValues { get; init; } = true;
     public int SpreadsheetRowsPerPage { get; init; } = 256;
     public int MaximumSpreadsheetColumns { get; init; } = 16_384;
     public int MaximumSpreadsheetSharedStrings { get; init; } = 1_000_000;
