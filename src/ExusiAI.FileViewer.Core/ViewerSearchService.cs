@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+﻿using System.Collections.Immutable;
 
 namespace ExusiAI.FileViewer.Core;
 
@@ -16,11 +16,21 @@ public sealed record ViewerSearchHit(
     int SecondaryIndex,
     string Snippet);
 
+public readonly record struct ViewerSearchOptions(bool MatchCase = false, bool WholeCell = false)
+{
+    public StringComparison Comparison => MatchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+}
+
 public static class ViewerSearchService
 {
-    public static async Task<ImmutableArray<ViewerSearchHit>> SearchAsync(
+    public static Task<ImmutableArray<ViewerSearchHit>> SearchAsync(
+        ViewerDocument document, string query, int maximumResults = 50, CancellationToken cancellationToken = default)
+        => SearchWithOptionsAsync(document, query, default, maximumResults, cancellationToken);
+
+    public static async Task<ImmutableArray<ViewerSearchHit>> SearchWithOptionsAsync(
         ViewerDocument document,
         string query,
+        ViewerSearchOptions options,
         int maximumResults = 50,
         CancellationToken cancellationToken = default)
     {
@@ -29,18 +39,19 @@ public static class ViewerSearchService
         if (query.Length > 512) throw new ArgumentOutOfRangeException(nameof(query));
         if (maximumResults is < 1 or > 1000) throw new ArgumentOutOfRangeException(nameof(maximumResults));
 
+        cancellationToken.ThrowIfCancellationRequested();
         return document switch
         {
-            IPageTextDocument pages => await SearchPagesAsync(pages, query, maximumResults, cancellationToken).ConfigureAwait(false),
-            ITextPreviewDocument text => await SearchTextAsync(text, query, maximumResults, cancellationToken).ConfigureAwait(false),
-            ITabularPreviewDocument table => await SearchTableAsync(table, query, maximumResults, cancellationToken).ConfigureAwait(false),
-            ISlidePreviewDocument slides => await SearchSlidesAsync(slides, query, maximumResults, cancellationToken).ConfigureAwait(false),
+            IPageTextDocument pages => await SearchPagesAsync(pages, query, options, maximumResults, cancellationToken).ConfigureAwait(false),
+            ITextPreviewDocument text => await SearchTextAsync(text, query, options, maximumResults, cancellationToken).ConfigureAwait(false),
+            ITabularPreviewDocument table => await SearchTableAsync(table, query, options, maximumResults, cancellationToken).ConfigureAwait(false),
+            ISlidePreviewDocument slides => await SearchSlidesAsync(slides, query, options, maximumResults, cancellationToken).ConfigureAwait(false),
             _ => ImmutableArray<ViewerSearchHit>.Empty
         };
     }
 
     private static async Task<ImmutableArray<ViewerSearchHit>> SearchPagesAsync(
-        IPageTextDocument document, string query, int maximumResults, CancellationToken cancellationToken)
+        IPageTextDocument document, string query, ViewerSearchOptions options, int maximumResults, CancellationToken cancellationToken)
     {
         var hits = ImmutableArray.CreateBuilder<ViewerSearchHit>();
         for (var number = 1; number <= document.PageCount; number++)
@@ -50,7 +61,7 @@ public static class ViewerSearchService
             var start = 0;
             while (start <= text.Length - query.Length)
             {
-                var match = text.IndexOf(query, start, StringComparison.OrdinalIgnoreCase);
+                var match = text.IndexOf(query, start, options.Comparison);
                 if (match < 0) break;
                 hits.Add(new(ViewerSearchLocationKind.Page, number, match, CreateSnippet(text, match, query.Length)));
                 if (hits.Count >= maximumResults) return hits.ToImmutable();
@@ -63,10 +74,13 @@ public static class ViewerSearchService
     private static async Task<ImmutableArray<ViewerSearchHit>> SearchTextAsync(
         ITextPreviewDocument document,
         string query,
+        ViewerSearchOptions options,
         int maximumResults,
         CancellationToken cancellationToken)
     {
         var hits = ImmutableArray.CreateBuilder<ViewerSearchHit>();
+        // Maintain non-overlapping matches even when the next chunk repeats the previous tail.
+        long nextOffset = 0;
         var tail = string.Empty;
         var overlap = Math.Max(0, query.Length - 1);
 
@@ -77,10 +91,10 @@ public static class ViewerSearchService
 
             var combined = tail + chunk.Text;
             var combinedOffset = Math.Max(0, chunk.CharacterOffset - tail.Length);
-            var searchFrom = 0;
+            var searchFrom = (int)Math.Max(0, nextOffset - combinedOffset);
             while (searchFrom <= combined.Length - query.Length)
             {
-                var index = combined.IndexOf(query, searchFrom, StringComparison.OrdinalIgnoreCase);
+                var index = combined.IndexOf(query, searchFrom, options.Comparison);
                 if (index < 0) break;
 
                 if (index + query.Length > tail.Length || chunk.CharacterOffset == 0)
@@ -93,7 +107,8 @@ public static class ViewerSearchService
                     if (hits.Count >= maximumResults) return hits.ToImmutable();
                 }
 
-                searchFrom = index + Math.Max(1, query.Length);
+                searchFrom = index + query.Length;
+                nextOffset = combinedOffset + searchFrom;
             }
 
             tail = overlap == 0
@@ -107,6 +122,7 @@ public static class ViewerSearchService
     private static async Task<ImmutableArray<ViewerSearchHit>> SearchTableAsync(
         ITabularPreviewDocument document,
         string query,
+        ViewerSearchOptions options,
         int maximumResults,
         CancellationToken cancellationToken)
     {
@@ -120,7 +136,8 @@ public static class ViewerSearchService
                 for (var column = 0; column < row.Length; column++)
                 {
                     var value = row[column];
-                    var match = value.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+                    if (options.WholeCell && value.Length != query.Length) continue;
+                    var match = value.IndexOf(query, options.Comparison);
                     if (match < 0) continue;
 
                     hits.Add(new(
@@ -139,6 +156,7 @@ public static class ViewerSearchService
     private static async Task<ImmutableArray<ViewerSearchHit>> SearchSlidesAsync(
         ISlidePreviewDocument document,
         string query,
+        ViewerSearchOptions options,
         int maximumResults,
         CancellationToken cancellationToken)
     {
@@ -147,7 +165,7 @@ public static class ViewerSearchService
         {
             cancellationToken.ThrowIfCancellationRequested();
             var slide = await document.ReadSlideAsync(slideNumber, cancellationToken).ConfigureAwait(false);
-            var match = slide.Text.IndexOf(query, StringComparison.OrdinalIgnoreCase);
+            var match = slide.Text.IndexOf(query, options.Comparison);
             if (match < 0) continue;
 
             hits.Add(new(
