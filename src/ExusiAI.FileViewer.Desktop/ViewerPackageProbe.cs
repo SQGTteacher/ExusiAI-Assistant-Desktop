@@ -72,7 +72,12 @@ internal static class ViewerPackageProbe
                 await ViewerDocumentExporter.ExportAsync(document, csv);
                 Require((await File.ReadAllTextAsync(csv)).Contains("2026-09-01,08:30,92.8%,000042,27:15:00,", StringComparison.Ordinal),
                     "XLSX display export failed.");
-                checks.Add("Open XML: DOCX paragraphs, table text and search, XLSX formatted cells, search and CSV export");
+                await foreach (var batch in sheets.ReadPagesAsync())
+                {
+                    System.Windows.Application.Current.Dispatcher.Invoke(() => CheckTableGrid(batch));
+                    break;
+                }
+                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export and WPF grid selection");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);
@@ -97,6 +102,28 @@ internal static class ViewerPackageProbe
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CheckTableGrid(TabularPage page)
+    {
+        var table = new TablePreviewGrid();
+        table.Append(page);
+        table.Measure(new System.Windows.Size(900, 480));
+        table.Arrange(new System.Windows.Rect(0, 0, 900, 480));
+        table.UpdateLayout();
+        Require(table.SelectCell(new(2, 3)) && table.SelectedAddress == "C2" && table.SelectedValue == "92.8%",
+            "Grid did not select the formatted percentage.");
+        table.Append(new TabularPage(2, [System.Collections.Immutable.ImmutableArray.CreateRange(
+            Enumerable.Repeat("", 64).Append("wide"))], true) { SourceRows = [10000] });
+        Require(table.VisibleColumnCount == 64 && table.SelectCell(new(10000, 65)) &&
+            table.SelectedAddress == "BM10000" && table.SelectedValue == "wide" && table.VisibleColumnCount == 1,
+            "Grid did not switch column groups for a sparse row.");
+        Require(!table.SelectCell(new(5, 1)) && table.SelectedValue == "wide" &&
+            table.SelectCell(new(2, 1)) && table.SelectedValue == "2026-09-01",
+            "Missing row or return to first column group changed the wrong selection.");
+        table.Clear();
+        Require(table.RowCount == 0 && table.VisibleColumnCount == 0 && table.SelectedValue.Length == 0,
+            "Grid retained the previous worksheet.");
     }
 
     private static async Task CheckTextAsync(ViewerDocument document, string marker)

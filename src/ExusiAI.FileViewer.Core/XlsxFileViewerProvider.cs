@@ -94,6 +94,8 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
             using var reader = package.OpenRequiredXml(worksheet.PartName);
 
             var page = ImmutableArray.CreateBuilder<ImmutableArray<string>>(options.SpreadsheetRowsPerPage);
+            var sourceRows = ImmutableArray.CreateBuilder<long>(options.SpreadsheetRowsPerPage);
+            long previousRow = 0;
             long startRow = 0;
             long rowCount = 0;
 
@@ -107,18 +109,25 @@ public sealed class StreamingXlsxDocument : ViewerDocument, IWorkbookPreviewDocu
                     continue;
                 }
 
-                page.Add(await XlsxPackageReader.ReadRowAsync(reader, sharedStrings, formats, options, cancellationToken).ConfigureAwait(false));
+                var (number, cells) = await XlsxPackageReader.ReadRowAsync(reader, previousRow, sharedStrings,
+                    formats, options, cancellationToken).ConfigureAwait(false);
+                if (number <= previousRow || number > 1_048_576)
+                    throw new FileRejectedException("XLSX 行号超出范围或未按递增顺序排列。");
+                previousRow = number;
+                sourceRows.Add(number);
+                page.Add(cells);
                 rowCount++;
 
                 if (page.Count != options.SpreadsheetRowsPerPage)
                     continue;
 
-                yield return new(startRow, page.ToImmutable(), false);
+                yield return new(startRow, page.ToImmutable(), false) { SourceRows = sourceRows.ToImmutable() };
                 startRow = rowCount;
                 page.Clear();
+                sourceRows.Clear();
             }
 
-            yield return new(startRow, page.ToImmutable(), true);
+            yield return new(startRow, page.ToImmutable(), true) { SourceRows = sourceRows.ToImmutable() };
         }
         finally
         {
@@ -292,13 +301,21 @@ internal static class XlsxPackageReader
         return values.ToImmutable();
     }
 
-    public static async ValueTask<ImmutableArray<string>> ReadRowAsync(
+    public static async ValueTask<(long Number, ImmutableArray<string> Cells)> ReadRowAsync(
         XmlReader worksheetReader,
+        long previousRow,
         ImmutableArray<string> sharedStrings,
         XlsxNumberFormats formats,
         ViewerOpenOptions options,
         CancellationToken cancellationToken)
     {
+        long? number = null;
+        if (worksheetReader.GetAttribute("r") is { } rowRef)
+        {
+            if (!long.TryParse(rowRef, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed))
+                throw new FileRejectedException("XLSX 行号无效。");
+            number = parsed;
+        }
         using var rowReader = worksheetReader.ReadSubtree();
         var cells = new SortedDictionary<int, string>();
         var sequentialColumn = 0;
@@ -313,8 +330,14 @@ internal static class XlsxPackageReader
                 continue;
             }
 
-            var reference = rowReader.GetAttribute("r");
-            var column = string.IsNullOrEmpty(reference) ? sequentialColumn : ParseColumnIndex(reference);
+            var column = sequentialColumn;
+            if (rowReader.GetAttribute("r") is { } reference)
+            {
+                if (!TableCellAddress.TryParse(reference, out var cell) || (number.HasValue && cell.Row != number))
+                    throw new FileRejectedException("XLSX 单元格地址无效或与所在行不一致。");
+                number = cell.Row;
+                column = cell.Column - 1;
+            }
             sequentialColumn = column + 1;
 
             if (column < 0 || column >= options.MaximumSpreadsheetColumns)
@@ -323,14 +346,15 @@ internal static class XlsxPackageReader
             cells[column] = await ReadCellAsync(rowReader, sharedStrings, formats, options).ConfigureAwait(false);
         }
 
+        number ??= previousRow + 1;
         if (cells.Count == 0)
-            return ImmutableArray<string>.Empty;
+            return (number.Value, ImmutableArray<string>.Empty);
 
         var lastColumn = cells.Keys.Max();
         var row = ImmutableArray.CreateBuilder<string>(lastColumn + 1);
         for (var column = 0; column <= lastColumn; column++)
             row.Add(cells.TryGetValue(column, out var value) ? value : string.Empty);
-        return row.ToImmutable();
+        return (number.Value, row.ToImmutable());
     }
 
     private static async ValueTask<string> ReadCellAsync(XmlReader worksheetReader,
@@ -392,36 +416,5 @@ internal static class XlsxPackageReader
             if (display.Length <= options.MaximumCsvFieldCharacters) return display;
         }
         return value;
-    }
-
-    private static int ParseColumnIndex(string reference)
-    {
-        long column = 0;
-        var letters = 0;
-
-        foreach (var character in reference)
-        {
-            if (column > int.MaxValue)
-                throw new FileRejectedException("XLSX 单元格列号过大。");
-            if (character is >= 'A' and <= 'Z')
-            {
-                column = checked(column * 26 + (character - 'A' + 1));
-                letters++;
-            }
-            else if (character is >= 'a' and <= 'z')
-            {
-                column = checked(column * 26 + (character - 'a' + 1));
-                letters++;
-            }
-            else
-            {
-                break;
-            }
-        }
-
-        if (letters == 0 || column <= 0 || column > int.MaxValue)
-            throw new FileRejectedException($"XLSX cell reference '{reference}' is invalid.");
-
-        return (int)column - 1;
     }
 }

@@ -153,7 +153,23 @@ public interface IRichTextPreviewDocument
     ValueTask<RichTextContent> ReadAsync(CancellationToken cancellationToken = default);
 }
 
-public sealed record TabularPage(long StartRow, ImmutableArray<ImmutableArray<string>> Rows, bool IsFinal);
+public sealed record TabularPage(long StartRow, ImmutableArray<ImmutableArray<string>> Rows, bool IsFinal)
+{
+    // StartRow is the zero-based record offset. Sparse worksheets can omit entire source rows.
+    public ImmutableArray<long> SourceRows { get; init; }
+
+    public long RowNumber(int index) => SourceRows.IsDefault ? StartRow + index + 1 : SourceRows[index];
+
+    public int FindRow(long number)
+    {
+        if (!SourceRows.IsDefault)
+        {
+            var index = SourceRows.BinarySearch(number);
+            return index < 0 ? -1 : index;
+        }
+        return number > StartRow && number - StartRow <= Rows.Length ? (int)(number - StartRow - 1) : -1;
+    }
+}
 
 public interface ITabularPreviewDocument
 {

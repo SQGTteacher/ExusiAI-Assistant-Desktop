@@ -125,7 +125,7 @@ public static class ViewerSearchService
 
                     hits.Add(new(
                         ViewerSearchLocationKind.Row,
-                        page.StartRow + rowIndex + 1,
+                        page.RowNumber(rowIndex),
                         column + 1,
                         CreateSnippet(value, match, query.Length)));
                     if (hits.Count >= maximumResults) return hits.ToImmutable();
