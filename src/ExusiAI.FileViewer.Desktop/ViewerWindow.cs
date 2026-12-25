@@ -239,9 +239,10 @@ internal sealed class ViewerWindow : Window
             else
                 await viewer.SaveCurrentAsync();
         }
-        else if (control && e.Key == Key.F && viewer is not null)
+        else if (control && e.Key == Key.F && viewer?.HasDocument == true)
         {
             e.Handled = true;
+            if (presentationMode) TogglePresentationMode();
             viewer.FocusSearch();
         }
         else if (control && e.Key == Key.R && viewer is not null)
@@ -254,9 +255,10 @@ internal sealed class ViewerWindow : Window
             e.Handled = true;
             viewer.PrintCurrent();
         }
-        else if (control && e.Key == Key.G && viewer is not null)
+        else if (control && e.Key == Key.G && viewer?.CanGoToLocation == true)
         {
             e.Handled = true;
+            if (presentationMode) TogglePresentationMode();
             viewer.FocusGoToLine();
         }
         else if (e.Key == Key.F3 && viewer is not null)

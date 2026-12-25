@@ -77,7 +77,8 @@ internal static class ViewerPackageProbe
                     System.Windows.Application.Current.Dispatcher.Invoke(() => CheckTableGrid(batch));
                     break;
                 }
-                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export and WPF grid selection");
+                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => CheckTableRibbonAsync(csv)).Task.Unwrap();
+                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export, WPF grid selection and Go To ribbon");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);
@@ -102,6 +103,29 @@ internal static class ViewerPackageProbe
             }, new JsonSerializerOptions { WriteIndented = true }));
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task CheckTableRibbonAsync(string csv)
+    {
+        var page = new FileViewerPage(new ViewerSettings(RememberRecentFiles: false));
+        try
+        {
+            await page.OpenFileAsync(csv);
+            if (!page.CanGoToLocation ||
+                System.Windows.LogicalTreeHelper.FindLogicalNode(page, "GoToLocation") is not System.Windows.Controls.TextBox box ||
+                box.Parent is not System.Windows.Controls.Panel group)
+                throw new InvalidOperationException("CSV navigation box missing.");
+
+            // No HWND in the package probe. Check the ribbon state and selection, not OS keyboard focus.
+            Require(group.Visibility == System.Windows.Visibility.Collapsed, "Expected the initial Home ribbon.");
+            box.Text = "B12";
+            page.FocusGoToLine();
+            Require(group.Visibility == System.Windows.Visibility.Visible && box.Visibility == System.Windows.Visibility.Visible &&
+                box.IsEnabled && box.SelectedText == "B12", "Go To did not reveal and select the address.");
+            page.FocusSearch();
+            Require(group.Visibility == System.Windows.Visibility.Collapsed, "Find did not restore the Home ribbon.");
+        }
+        finally { await page.ReleaseResourcesAsync(); }
     }
 
     private static void CheckTableGrid(TabularPage page)

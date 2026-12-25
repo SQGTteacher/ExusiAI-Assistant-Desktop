@@ -236,7 +236,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private readonly Button pageViewButton = CreateSecondaryButton("页面视图");
     private readonly Button pageOrientationButton = CreateSecondaryButton("纵向页面");
     private readonly Button pageSpreadButton = CreateSecondaryButton("单页");
-    private readonly TextBox goToLineBox = new() { Width = 76, ToolTip = "输入文本行号并按 Enter" };
+    private readonly TextBox goToLineBox = new() { Name = "GoToLocation", Width = 76, ToolTip = "输入文本行号并按 Enter" };
     private readonly Border slideNavigationPane = new()
     {
         Width = 210,
@@ -316,6 +316,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         Interval = TimeSpan.FromMilliseconds(250)
     };
     private Action? showHomeCommands;
+    private Action? showViewCommands;
     private Border? topBar;
     private Border? bottomBar;
     private Border? documentCanvas;
@@ -323,6 +324,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     public event EventHandler<string>? DocumentOpened;
     public event EventHandler? DocumentClosed;
     public bool HasDocument => document is not null;
+    internal bool CanGoToLocation => document is ITextPreviewDocument or ITabularPreviewDocument;
     public bool CanNavigateSlides => document is ISlidePreviewDocument or IPagedPreviewDocument;
 
     public FileViewerPage(ViewerSettings settings)
@@ -710,6 +712,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         homeTabButton.Click += (_, _) => SelectRibbonTab(homeCommands, homeTabButton);
         viewTabButton.Click += (_, _) => SelectRibbonTab(viewCommands, viewTabButton);
         showHomeCommands = () => SelectRibbonTab(homeCommands, homeTabButton);
+        showViewCommands = () => SelectRibbonTab(viewCommands, viewTabButton);
         SelectRibbonTab(homeCommands, homeTabButton);
 
         topGrid.Children.Add(titleRow);
@@ -986,9 +989,10 @@ internal sealed class FileViewerPage : UserControl, IDisposable
 
     internal void FocusGoToLine()
     {
+        if (!CanGoToLocation) return;
         if (pagePreviewMode) SetPagePreviewMode(false);
         if (isMarkdownDocument && markdownPreviewMode) SetMarkdownPreviewMode(false);
-        if (goToLineBox.Visibility != Visibility.Visible) return;
+        showViewCommands?.Invoke();
         goToLineBox.Focus();
         goToLineBox.SelectAll();
     }
@@ -1279,7 +1283,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         welcomeContent.Children.Insert(Math.Min(2, welcomeContent.Children.Count), notice);
         status.Text = message.Replace(Environment.NewLine, " ", StringComparison.Ordinal);
         DocumentClosed?.Invoke(this, EventArgs.Empty);
-        MessageBox.Show(message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
+        if (IsVisible) MessageBox.Show(message, "无法打开文件", MessageBoxButton.OK, MessageBoxImage.Warning);
     }
 
     private async Task<bool> LoadTextPreviewAsync(ITextPreviewDocument text, CancellationToken cancellationToken)
@@ -2733,7 +2737,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         nextSearchButton.IsEnabled = searchResults.Count > 0;
         exportButton.IsEnabled = document is ITextPreviewDocument or ITabularPreviewDocument or ISlidePreviewDocument && operationCancellation is null;
         printButton.IsEnabled = hasDocument && document is not IPagedPreviewDocument and not ILocalVideoDocument && operationCancellation is null;
-        var canJump = document is ITextPreviewDocument or ITabularPreviewDocument;
+        var canJump = CanGoToLocation;
         goToLineBox.IsEnabled = goToLineButton.IsEnabled = canJump;
         goToLineBox.Visibility = goToLineButton.Visibility = canJump ? Visibility.Visible : Visibility.Collapsed;
         goToLineButton.Content = document is ITabularPreviewDocument ? "定位单元格" : "转到行";
