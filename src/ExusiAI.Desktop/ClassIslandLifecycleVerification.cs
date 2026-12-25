@@ -326,10 +326,11 @@ internal static partial class ClassIslandVerification
             !IsWindow(previouslyShownEffect))
             throw new InvalidOperationException("Invalid import interrupted the active session.");
         File.Copy(Path.Combine(data, "Settings.json"), Path.Combine(importSource, "Settings.json"), overwrite: true);
-        async Task<string> PreviewImport(Func<string, CancellationToken, Task<bool>> confirm) =>
-            await (Task<string>)hostType!.GetMethod("ImportWithPreviewAsync",
-                BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(activeHost,
-                    [importSource, confirm, CancellationToken.None])!;
+        var previewMethod = hostType!.GetMethod("ImportWithPreviewAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        async Task<string> PreviewImport(Func<string, CancellationToken, Task<bool>> confirm,
+            string parts = "All", string? source = null) =>
+            await (Task<string>)previewMethod.Invoke(activeHost, [source ?? importSource, confirm, CancellationToken.None,
+                Enum.Parse(previewMethod.GetParameters()[3].ParameterType, parts)])!;
         var prompted = false;
         try
         {
@@ -387,6 +388,26 @@ internal static partial class ClassIslandVerification
             (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 4)
             throw new InvalidOperationException("Restoring the transferred snapshot did not resume the visible ClassIsland session.");
         Log("PASS: exported and added a backup without suspending ClassIsland, then restored it explicitly.");
+
+        const string selectionMarker = "exusiai-selective-probe.txt";
+        var liveConfig = Directory.CreateDirectory(Path.Combine(data, "Config"));
+        File.WriteAllText(Path.Combine(liveConfig.FullName, selectionMarker), "keep");
+        var sourceProfiles = Directory.CreateDirectory(Path.Combine(addedBackup, "Profiles"));
+        File.WriteAllText(Path.Combine(sourceProfiles.FullName, selectionMarker), "replace");
+        var undo = await PreviewImport((_, _) => Task.FromResult(true), "Profiles", addedBackup);
+        if (Read("IsVisible") is not true ||
+            (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 5 ||
+            File.ReadAllText(Path.Combine(data, "Profiles", selectionMarker)) != "replace" ||
+            File.ReadAllText(Path.Combine(data, "Config", selectionMarker)) != "keep" ||
+            File.ReadAllText(Path.Combine(undo, "Config", selectionMarker)) != "keep" ||
+            !File.Exists(Path.Combine(undo, "Settings.json")))
+            throw new InvalidOperationException("Profile-only restore failed to preserve configuration or the visible session.");
+        await Import(undo);
+        if (Read("IsVisible") is not true || File.Exists(Path.Combine(data, "Profiles", selectionMarker)) ||
+            File.ReadAllText(Path.Combine(data, "Config", selectionMarker)) != "keep" ||
+            (int)InvokeEntryPoint(hostType, activeHost!, "GetEmbeddedServiceGeneration")! != generation + 6)
+            throw new InvalidOperationException("Undo after profile-only restore failed.");
+        Log("PASS: profile-only restore kept live Config and produced a full, restorable undo snapshot.");
         await Command("hide");
         await Command("settings");
         finalWindows = await GetNativeWindowsAsync(hostType!, activeHost!);
