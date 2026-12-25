@@ -55,13 +55,13 @@ internal sealed class ClassIslandHost : IDisposable
             suspend, stopped, cancellationToken), cancellationToken);
 
     internal async Task<string> ImportWithPreviewAsync(string source, Func<string, CancellationToken, Task<bool>> confirm,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, ImportParts parts = ImportParts.All)
     {
         // Dispose may synchronously wait on the UI thread while the prompt is queued there.
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, shutdown.Token);
         var token = linked.Token;
         return await RunDataOperationAsync((suspend, stopped) => ClassIslandDataImporter.ImportAsync(source,
-            dataDirectory, suspend, stopped, token, preview => confirm(preview, token).WaitAsync(token)),
+            dataDirectory, suspend, stopped, token, preview => confirm(preview, token).WaitAsync(token), parts),
             token).ConfigureAwait(false);
     }
 

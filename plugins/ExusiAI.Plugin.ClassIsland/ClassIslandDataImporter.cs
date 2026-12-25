@@ -4,11 +4,23 @@ using System.Text.Json;
 
 namespace ExusiAI.Plugin.ClassIsland;
 
+[Flags]
+internal enum ImportParts
+{
+    None = 0,
+    Settings = 1,
+    Profiles = 2,
+    Config = 4,
+    All = Settings | Profiles | Config
+}
+
 /// <summary>Copies upstream user data into the isolated embedded data root.</summary>
 internal static class ClassIslandDataImporter
 {
     internal const string ImportTransactionDirectoryName = ".ExusiAI-ClassIsland-Import";
-    private static readonly string[] ManagedNames = ["Settings.json", "Profiles", "Config"];
+    private const string PartialPrefix = "ClassIsland-before-import-partial-";
+    private static readonly (ImportParts Part, string Name)[] ManagedNames =
+        [(ImportParts.Settings, "Settings.json"), (ImportParts.Profiles, "Profiles"), (ImportParts.Config, "Config")];
 
     internal static IReadOnlyList<string> ListBackups(string dataDirectory)
     {
@@ -27,13 +39,16 @@ internal static class ClassIslandDataImporter
 
     internal static Task<string> ImportAsync(string sourceDirectory, string dataDirectory,
         Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken = default,
-        Func<string, Task<bool>>? confirm = null) =>
-        Task.Run(() => Import(sourceDirectory, dataDirectory, stopHost, isHostStopped, cancellationToken, confirm), cancellationToken);
+        Func<string, Task<bool>>? confirm = null, ImportParts parts = ImportParts.All) =>
+        Task.Run(() => Import(sourceDirectory, dataDirectory, stopHost, isHostStopped, cancellationToken, confirm, parts),
+            cancellationToken);
 
     private static async Task<string> Import(string sourceDirectory, string dataDirectory,
         Func<Task> stopHost, Func<bool> isHostStopped, CancellationToken cancellationToken,
-        Func<string, Task<bool>>? confirm)
+        Func<string, Task<bool>>? confirm, ImportParts parts)
     {
+        if (parts == ImportParts.None || (parts & ~ImportParts.All) != 0)
+            throw new ArgumentException("请至少选择一项要替换的数据。", nameof(parts));
         var source = NormalizeDirectory(sourceDirectory);
         var destination = NormalizeDirectory(dataDirectory);
         if (string.Equals(source, destination, StringComparison.OrdinalIgnoreCase))
@@ -52,12 +67,17 @@ internal static class ClassIslandDataImporter
         Directory.CreateDirectory(parent);
         var token = Guid.NewGuid().ToString("N");
         var staging = Path.Combine(parent, "ClassIsland-import-" + token);
-        var backup = Path.Combine(parent, "ClassIsland-before-import-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + token);
+        // The previous directory is also the rollback record. Include the scope in its name
+        // so it is published atomically with the transaction and survives repeated recovery.
+        var prefix = parts == ImportParts.All ? "ClassIsland-before-import-" : $"{PartialPrefix}{(int)parts}-";
+        var backup = Path.Combine(parent, prefix + DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-" + token);
         var incoming = Path.Combine(staging, "Incoming");
         Directory.CreateDirectory(incoming);
         try
         {
-            var preview = ReadSnapshot(source, incoming, cancellationToken);
+            var preview = ReadSnapshot(source, incoming, cancellationToken, parts);
+            if (parts.HasFlag(ImportParts.Settings) != parts.HasFlag(ImportParts.Profiles))
+                preview += Environment.NewLine + "未同时替换设置和课表，完成后可能需要重新选择课表。";
             cancellationToken.ThrowIfCancellationRequested();
             if (confirm is not null && !await confirm(preview).ConfigureAwait(false))
                 throw new OperationCanceledException("已取消替换。");
@@ -67,23 +87,33 @@ internal static class ClassIslandDataImporter
             if (!isHostStopped())
                 throw new IOException("原版信息岛尚未停止，导入已取消；请重启 ExusiAI 后再试。");
 
-            // Cancellation ends here. Replacement must commit or recover the original data.
             cancellationToken.ThrowIfCancellationRequested();
             Directory.CreateDirectory(destination);
             using var importLock = OpenImportLock(destination);
             var pending = Path.Combine(destination, ImportTransactionDirectoryName);
             RecoverImport(destination, pending);
             var backupName = Path.GetFileName(backup);
-            Directory.CreateDirectory(Path.Combine(staging, backupName));
+            var stagedBackup = Directory.CreateDirectory(Path.Combine(staging, backupName));
+            if (parts != ImportParts.All)
+            {
+                // The session has flushed its final changes. Copy retained items for a full undo
+                // snapshot but never move them out of the live directory, even during rollback.
+                if (!File.Exists(Path.Combine(destination, "Settings.json")))
+                    throw new InvalidDataException("当前没有可备份的设置，请先启动一次 ClassIsland 或选择全部导入。");
+                ReadSnapshot(destination, stagedBackup.FullName, cancellationToken, moveLater: parts);
+            }
+
+            // Cancellation ends here. Replacement must commit or recover the original data.
+            cancellationToken.ThrowIfCancellationRequested();
             Directory.Move(staging, pending);
 
             var previous = Path.Combine(pending, backupName);
             incoming = Path.Combine(pending, "Incoming");
             try
             {
-                MoveManagedFiles(destination, previous);
+                MoveManagedFiles(destination, previous, parts);
                 Directory.CreateDirectory(Path.Combine(pending, "Applying"));
-                MoveManagedFiles(incoming, destination);
+                MoveManagedFiles(incoming, destination, parts);
 
                 // Publishing the previous data also marks the transaction as committed.
                 Directory.Move(previous, backup);
@@ -133,28 +163,40 @@ internal static class ClassIslandDataImporter
         if (previous is not null)
         {
             CheckDirectoryLink(previous);
+            var parts = ReadRecoveryParts(Path.GetFileName(previous));
             var applying = Path.Combine(pending, "Applying");
             if (Directory.Exists(applying))
             {
                 CheckDirectoryLink(applying);
                 var incoming = Path.Combine(pending, "Incoming");
                 CheckDirectoryLink(incoming);
-                // While Applying exists, every live managed entry belongs to the incoming data.
+                // While Applying exists, every selected live entry belongs to the incoming data.
                 // Moving it back makes this step repeatable if recovery is interrupted.
-                MoveManagedFiles(destination, incoming);
+                MoveManagedFiles(destination, incoming, parts);
                 Directory.Delete(applying);
             }
-            MoveManagedFiles(previous, destination);
+            MoveManagedFiles(previous, destination, parts);
         }
 
         CleanupImport(pending);
         return previous is not null;
     }
 
-    private static void MoveManagedFiles(string source, string destination)
+    private static ImportParts ReadRecoveryParts(string name)
     {
-        foreach (var name in ManagedNames)
+        // Original and full replacements have no scope tag.
+        if (!name.StartsWith(PartialPrefix, StringComparison.OrdinalIgnoreCase)) return ImportParts.All;
+        var suffix = name.AsSpan(PartialPrefix.Length);
+        if (suffix.Length < 3 || suffix[1] != '-' || suffix[0] is < '1' or > '6')
+            throw new InvalidDataException("无法确定中断导入的替换范围，已保留原始数据和暂存目录。");
+        return (ImportParts)(suffix[0] - '0');
+    }
+
+    private static void MoveManagedFiles(string source, string destination, ImportParts parts)
+    {
+        foreach (var (part, name) in ManagedNames)
         {
+            if (!parts.HasFlag(part)) continue;
             var entry = Path.Combine(source, name);
             FileAttributes attributes;
             try { attributes = File.GetAttributes(entry); }
@@ -274,18 +316,28 @@ internal static class ClassIslandDataImporter
 
     // With a staging path, describe exactly the bytes copied for replacement.
     // Without one, inspect in place and never create a temporary backup.
-    private static string ReadSnapshot(string source, string? staging, CancellationToken token)
+    private static string ReadSnapshot(string source, string? staging, CancellationToken token,
+        ImportParts parts = ImportParts.All, ImportParts moveLater = ImportParts.None)
     {
         var lines = new List<string>();
-        foreach (var name in ManagedNames)
+        foreach (var (part, name) in ManagedNames)
         {
             token.ThrowIfCancellationRequested();
+            if (!parts.HasFlag(part))
+            {
+                lines.Add($"{name}：保留当前数据");
+                continue;
+            }
             var path = Path.Combine(source, name);
-            var target = staging is null ? null : Path.Combine(staging, name);
+            // Selected originals will be moved into the undo snapshot at commit time.
+            // Validate them now, without creating a conflicting copy.
+            var target = staging is null || moveLater.HasFlag(part) ? null : Path.Combine(staging, name);
             FileAttributes attributes;
             try { attributes = File.GetAttributes(path); }
             catch (FileNotFoundException) when (name != "Settings.json")
             {
+                if (parts != ImportParts.All)
+                    throw new InvalidDataException($"来源缺少所选的 {name} 文件夹，请取消勾选该项或更换来源。");
                 lines.Add($"{name}：缺失，替换后将清空当前内容");
                 continue;
             }
