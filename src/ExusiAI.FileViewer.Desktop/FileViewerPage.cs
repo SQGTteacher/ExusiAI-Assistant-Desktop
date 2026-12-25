@@ -252,7 +252,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         Margin = new Thickness(5, 3, 5, 10)
     };
     private readonly TextBox slideNumberBox = new() { Width = 56, ToolTip = "输入幻灯片页码并按 Enter" };
-    private readonly TextBox searchBox = new() { Width = 230, ToolTip = "搜索当前文档全部可索引内容" };
+    private readonly TextBox searchBox = new() { Name = "SearchQuery", Width = 230, MaxLength = 512, ToolTip = "搜索当前文档或当前工作表（最多 512 字符）" };
     private readonly ComboBox recentFilesBox = new() { Width = 205, ToolTip = "最近打开" };
     private readonly ComboBox worksheetBox = new() { Width = 170, ToolTip = "切换工作表", Visibility = Visibility.Collapsed };
     private readonly Slider zoom = new()
@@ -290,6 +290,9 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     private ViewerDocument? document;
     private IAsyncEnumerator<TabularPage>? tablePages;
     private readonly SemaphoreSlim tableGate = new(1, 1);
+    private readonly CheckBox matchCase = new() { Content = "区分大小写", VerticalAlignment = VerticalAlignment.Center };
+    private readonly CheckBox wholeCell = new() { Name = "WholeCell", Content = "整格匹配", VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+    private readonly TextBlock resultsTitle = new() { FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     private int searchGeneration;
     private CancellationTokenSource? tableJump;
     private int tableJumpGeneration;
@@ -354,6 +357,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
 
         searchResultList = new ListBox
         {
+            Name = "SearchMatches",
             ItemsSource = searchResults,
             DisplayMemberPath = nameof(SearchResultOption.DisplayText),
             BorderThickness = new Thickness(0),
@@ -503,6 +507,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 return;
 
             isDirty = true;
+            InvalidateSearch();
             UpdateEditingUi();
             ScheduleTextStatistics();
         };
@@ -590,6 +595,12 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         openButton.Click += OpenButton_OnClick;
 
         var searchButton = CreateSecondaryButton("搜索");
+        searchBox.TextChanged += (_, _) => InvalidateSearch();
+        foreach (var option in new[] { matchCase, wholeCell })
+        {
+            option.Checked += (_, _) => InvalidateSearch();
+            option.Unchecked += (_, _) => InvalidateSearch();
+        }
         searchButton.Click += async (_, _) => await SearchCurrentDocumentAsync();
         searchBox.KeyDown += async (_, args) =>
         {
@@ -667,6 +678,8 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         AddCommand(homeCommands, pasteButton);
         AddCommand(homeCommands, selectAllButton);
         AddCommand(homeCommands, searchBox);
+        AddCommand(homeCommands, matchCase);
+        AddCommand(homeCommands, wholeCell);
         AddCommand(homeCommands, searchButton);
         AddCommand(homeCommands, previousSearchButton);
         AddCommand(homeCommands, nextSearchButton);
@@ -745,13 +758,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         canvas.Child = contentGrid;
 
         var resultHeader = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 10) };
-        resultHeader.Children.Add(new TextBlock
-        {
-            Text = "搜索结果",
-            FontSize = 15,
-            FontWeight = FontWeights.SemiBold,
-            VerticalAlignment = VerticalAlignment.Center
-        });
+        resultHeader.Children.Add(resultsTitle);
         DockPanel.SetDock(closeSearchButton, Dock.Right);
         resultHeader.Children.Add(closeSearchButton);
 
@@ -2477,10 +2484,24 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         GoToTextLine();
     }
 
-    private async Task SearchCurrentDocumentAsync()
+    private void InvalidateSearch()
+    {
+        if (searchCancellation is null && searchResults.Count == 0) return;
+        searchGeneration++;
+        searchCancellation?.Cancel();
+        searchResults.Clear();
+        searchPane.Visibility = Visibility.Collapsed;
+        cancelButton.IsEnabled = operationCancellation is not null || tableJump is not null;
+        UpdateDocumentCommandState();
+    }
+
+    private async Task SearchCurrentDocumentAsync(bool previous = false)
     {
         if (document is null || loadCancellation is null || string.IsNullOrWhiteSpace(searchBox.Text)) return;
 
+        var query = searchBox.Text.Trim();
+        if (query.Length > 512) { status.Text = "搜索词最多 512 个字符。"; return; }
+        var options = new ViewerSearchOptions(matchCase.IsChecked == true, wholeCell.IsChecked == true);
         var generation = ++searchGeneration;
         tableJump?.Cancel();
         searchCancellation?.Cancel();
@@ -2497,47 +2518,42 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         {
             if (document is (IEditableTextDocument or IRichTextPreviewDocument) && textPreviewFullyLoaded)
             {
-                SearchLoadedText(searchBox.Text.Trim());
-                timer.Stop();
-                searchPane.Visibility = searchResults.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
-                status.Text = searchResults.Count == 0
-                    ? $"搜索 {timer.ElapsedMilliseconds:N0} ms · 未找到匹配项"
-                    : $"搜索 {timer.ElapsedMilliseconds:N0} ms · {searchResults.Count:N0} 个结果";
-                return;
+                SearchLoadedText(query, options);
             }
-
-            await using var searchDocument = await Providers.OpenAsync(
-                document.Info.FilePath,
-                cancellationToken: token);
-            if (generation != searchGeneration) return;
-            if (document is IWorkbookPreviewDocument currentWorkbook &&
-                searchDocument is IWorkbookPreviewDocument searchWorkbook)
+            else
             {
-                searchWorkbook.SelectWorksheet(currentWorkbook.ActiveWorksheetIndex);
+                await using var source = await Providers.OpenAsync(document.Info.FilePath, cancellationToken: token);
+                if (generation != searchGeneration) return;
+                if (document is IWorkbookPreviewDocument current && source is IWorkbookPreviewDocument workbook)
+                {
+                    var name = current.WorksheetNames[current.ActiveWorksheetIndex];
+                    var index = Array.IndexOf(workbook.WorksheetNames.ToArray(), name);
+                    if (index < 0) throw new InvalidDataException("工作表已变化，请重新加载文件。");
+                    workbook.SelectWorksheet(index);
+                }
+
+                var hits = await ViewerSearchService.SearchWithOptionsAsync(source, query, options, 51, token);
+                if (generation != searchGeneration) return;
+                token.ThrowIfCancellationRequested();
+                foreach (var hit in hits) searchResults.Add(new(hit));
             }
-
-            var hits = await ViewerSearchService.SearchAsync(
-                searchDocument,
-                searchBox.Text.Trim(),
-                50,
-                token);
             if (generation != searchGeneration) return;
-            token.ThrowIfCancellationRequested();
-
-            timer.Stop();
-
-            foreach (var hit in hits) searchResults.Add(new(hit));
-            if (searchResults.Count > 0) searchResultList.SelectedIndex = 0;
-            searchPane.Visibility = hits.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            status.Text = hits.Length == 0
-                ? $"搜索 {timer.ElapsedMilliseconds:N0} ms · 未找到匹配项"
-                : $"搜索 {timer.ElapsedMilliseconds:N0} ms · {hits.Length:N0} 个结果";
+            var truncated = searchResults.Count > 50;
+            if (truncated) searchResults.RemoveAt(50);
+            resultsTitle.Text = truncated ? "搜索结果 · 仅显示前 50 项" : $"搜索结果 · {searchResults.Count} 项";
+            searchPane.Visibility = searchResults.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+            status.Text = $"搜索 {timer.ElapsedMilliseconds:N0} ms · " + (searchResults.Count == 0 ? "未找到匹配项" : resultsTitle.Text);
+            if (searchResults.Count > 0)
+            {
+                searchResultList.SelectedIndex = previous ? searchResults.Count - 1 : 0;
+                searchResultList.ScrollIntoView(searchResultList.SelectedItem);
+            }
         }
         catch (OperationCanceledException)
         {
             if (generation == searchGeneration) status.Text = "已取消搜索。";
         }
-        catch (Exception exception) when (exception is IOException or InvalidDataException or XmlException)
+        catch (Exception exception) when (exception is IOException or InvalidDataException or XmlException or UnauthorizedAccessException or ArgumentException)
         {
             if (generation == searchGeneration) status.Text = $"搜索被安全终止：{exception.Message}";
         }
@@ -2553,8 +2569,8 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     {
         if (searchResults.Count == 0)
         {
-            await SearchCurrentDocumentAsync();
-            if (searchResults.Count == 0) return;
+            await SearchCurrentDocumentAsync(previous: direction < 0);
+            return;
         }
 
         var current = searchResultList.SelectedIndex;
@@ -2737,6 +2753,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         nextSearchButton.IsEnabled = searchResults.Count > 0;
         exportButton.IsEnabled = document is ITextPreviewDocument or ITabularPreviewDocument or ISlidePreviewDocument && operationCancellation is null;
         printButton.IsEnabled = hasDocument && document is not IPagedPreviewDocument and not ILocalVideoDocument && operationCancellation is null;
+        wholeCell.Visibility = document is ITabularPreviewDocument ? Visibility.Visible : Visibility.Collapsed;
         var canJump = CanGoToLocation;
         goToLineBox.IsEnabled = goToLineButton.IsEnabled = canJump;
         goToLineBox.Visibility = goToLineButton.Visibility = canJump ? Visibility.Visible : Visibility.Collapsed;
@@ -2795,13 +2812,13 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         });
     }
 
-    private void SearchLoadedText(string query)
+    private void SearchLoadedText(string query, ViewerSearchOptions options)
     {
         var source = textPreview.Text;
         var searchFrom = 0;
-        while (searchResults.Count < 50 && searchFrom <= source.Length - query.Length)
+        while (searchResults.Count < 51 && searchFrom <= source.Length - query.Length)
         {
-            var index = source.IndexOf(query, searchFrom, StringComparison.OrdinalIgnoreCase);
+            var index = source.IndexOf(query, searchFrom, options.Comparison);
             if (index < 0) break;
 
             searchResults.Add(new(new(
@@ -2811,8 +2828,6 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 CreateSearchSnippet(source, index, query.Length))));
             searchFrom = index + Math.Max(1, query.Length);
         }
-
-        if (searchResults.Count > 0) searchResultList.SelectedIndex = 0;
     }
 
     private static string CreateSearchSnippet(string text, int matchIndex, int matchLength)
@@ -2849,7 +2864,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
                 var index = checked((int)Math.Min(hit.PrimaryIndex, int.MaxValue));
                 if (index < textPreview.Text.Length)
                 {
-                    var length = Math.Min(searchBox.Text.Length, textPreview.Text.Length - index);
+                    var length = Math.Min(searchBox.Text.Trim().Length, textPreview.Text.Length - index);
                     textPreview.Select(index, length);
                     textPreview.Focus();
                     textPreview.ScrollToLine(textPreview.GetLineIndexFromCharacterIndex(index));

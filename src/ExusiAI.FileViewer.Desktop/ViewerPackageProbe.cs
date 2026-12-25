@@ -78,7 +78,7 @@ internal static class ViewerPackageProbe
                     break;
                 }
                 await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => CheckTableRibbonAsync(csv)).Task.Unwrap();
-                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export, WPF grid selection and Go To ribbon");
+                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export, WPF grid selection and Go To ribbon with filtered search");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);
@@ -124,6 +124,21 @@ internal static class ViewerPackageProbe
                 box.IsEnabled && box.SelectedText == "B12", "Go To did not reveal and select the address.");
             page.FocusSearch();
             Require(group.Visibility == System.Windows.Visibility.Collapsed, "Find did not restore the Home ribbon.");
+
+            if (System.Windows.LogicalTreeHelper.FindLogicalNode(page, "SearchQuery") is not System.Windows.Controls.TextBox query ||
+                System.Windows.LogicalTreeHelper.FindLogicalNode(page, "SearchMatches") is not System.Windows.Controls.ListBox matches ||
+                System.Windows.LogicalTreeHelper.FindLogicalNode(page, "WholeCell") is not System.Windows.Controls.CheckBox whole)
+                throw new InvalidOperationException("Missing search controls.");
+            query.Text = "2026";
+            await page.NavigateSearchAsync(false);
+            Require(matches.SelectedIndex == 0, "First F3 missed the first result.");
+            whole.IsChecked = true;
+            Require(matches.Items.Count == 0, "Old search survived a filter change.");
+            query.Text = "2026-09-01";
+            await page.NavigateSearchAsync(true);
+            Require(matches.Items.Count > 0 && matches.SelectedIndex == matches.Items.Count - 1, "Reverse search failed.");
+            query.Clear();
+            Require(matches.Items.Count == 0, "Old search survived clearing the query.");
         }
         finally { await page.ReleaseResourcesAsync(); }
     }
