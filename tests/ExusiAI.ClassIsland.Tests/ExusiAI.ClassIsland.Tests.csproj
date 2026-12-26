@@ -14,6 +14,7 @@
     <Using Include="Xunit" />
     <Compile Include="../../third_party/ClassIsland/ClassIsland/Helpers/WeatherRequestLifetime.cs" Link="WeatherRequestLifetime.cs" />
     <ProjectReference Include="../../src/ExusiAI.Extension.Runtime/ExusiAI.Extension.Runtime.csproj" />
+    <Compile Include="../../plugins/ExusiAI.Plugin.ClassIsland/BackupCatalog.cs" Link="BackupCatalog.cs" />
     <Compile Include="../../plugins/ExusiAI.Plugin.ClassIsland/ClassIslandDataImporter.cs" Link="ClassIslandDataImporter.cs" />
     <Compile Include="../../third_party/ClassIsland/ClassIsland/Helpers/PluginPackageInstaller.cs" Link="PluginPackageInstaller.cs" />
     <Compile Include="../../src/ExusiAI.Extension.Wpf/SystemEventsAssemblyProvider.cs" Link="SystemEventsAssemblyProvider.cs" />

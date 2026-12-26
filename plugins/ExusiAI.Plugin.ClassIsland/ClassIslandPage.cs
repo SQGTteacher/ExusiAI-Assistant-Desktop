@@ -14,7 +14,13 @@ internal sealed class ClassIslandPage : UserControl
     private readonly CheckBox profilesPart = PartOption("课表 (Profiles)");
     private readonly CheckBox configPart = PartOption("组件等配置 (Config)");
     private readonly ComboBox backups = new() { MinWidth = 320, MaxWidth = 620,
-        DisplayMemberPath = "Name", Margin = new Thickness(0, 8, 0, 10) };
+        DisplayMemberPath = nameof(BackupEntry.Display), Margin = new Thickness(0, 8, 0, 10) };
+    private readonly ComboBox backupKind = new() { ItemsSource = new[] { "全部来源", "手动备份", "外部备份", "全部替换前", "部分替换前", "其他备份" }, SelectedIndex = 0, MinWidth = 135 };
+    private readonly TextBox backupQuery = new() { Width = 180, MaxLength = 128, ToolTip = "输入日期、来源、类别或目录名", Margin = new Thickness(8, 0, 8, 0) };
+    private readonly TextBlock backupCount = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock backupDetail = new() { TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) };
+    private BackupEntry[] catalog = [];
+    private bool resettingFilters;
     private readonly Button cancel = new() { Content = "取消当前操作", IsEnabled = false,
         HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 10, 0, 0) };
     private CancellationTokenSource? operation;
@@ -64,7 +70,19 @@ internal sealed class ClassIslandPage : UserControl
             Margin = new Thickness(0, 12, 0, 0) });
         controls.Children.Add(new TextBlock { Text = "备份时会暂时停止当前会话并关闭原版设置窗口，完成后恢复信息岛原来的显隐状态。",
             TextWrapping = TextWrapping.Wrap });
+        var filters = new WrapPanel { Margin = new Thickness(0, 10, 0, 6) };
+        filters.Children.Add(backupKind);
+        filters.Children.Add(new TextBlock { Text = "搜索", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) });
+        filters.Children.Add(backupQuery);
+        var clear = new Button { Content = "清除筛选", Padding = new Thickness(10, 4, 10, 4) };
+        clear.Click += (_, _) => ResetFilters(SelectedEntry?.FullName);
+        filters.Children.Add(clear);
+        controls.Children.Add(filters);
+        controls.Children.Add(backupCount);
         controls.Children.Add(backups);
+        controls.Children.Add(backupDetail);
+        backupKind.SelectionChanged += (_, _) => FilterBackups(SelectedEntry?.FullName);
+        backupQuery.TextChanged += (_, _) => FilterBackups(SelectedEntry?.FullName);
         var backupButtons = new WrapPanel();
         Add(backupButtons, "备份当前数据", async token =>
         {
@@ -80,7 +98,7 @@ internal sealed class ClassIslandPage : UserControl
             message = $"已将外部备份加入列表，可以选择何时恢复。路径：{backup}";
             LoadBackups(backup);
         });
-        Add(backupButtons, "导出所选备份", async token =>
+        var export = Add(backupButtons, "导出所选备份", async token =>
         {
             var source = SelectedBackup();
             var dialog = new OpenFolderDialog { Title = "选择存放导出备份的文件夹" };
@@ -89,7 +107,7 @@ internal sealed class ClassIslandPage : UserControl
             message = $"已导出备份：{exported}";
         });
         Add(backupButtons, "刷新备份列表", _ => { LoadBackups(); return Task.CompletedTask; });
-        Add(backupButtons, "查看备份内容", async token =>
+        var inspect = Add(backupButtons, "查看备份内容", async token =>
         {
             var source = SelectedBackup();
             var preview = await host.InspectBackupAsync(source, token);
@@ -103,7 +121,10 @@ internal sealed class ClassIslandPage : UserControl
         var options = new WrapPanel { Children = { settingsPart, profilesPart, configPart } };
         controls.Children.Add(options);
         var replaceButtons = new WrapPanel();
-        Add(replaceButtons, "恢复所选备份", token => Import(SelectedBackup(), "恢复 ClassIsland 备份", token));
+        var useScope = new Button { Content = "勾选上次替换的类别", Padding = new Thickness(10, 5, 10, 5),
+            Margin = new Thickness(0, 0, 0, 8), HorizontalAlignment = HorizontalAlignment.Left };
+        controls.Children.Add(useScope);
+        var restore = Add(replaceButtons, "恢复所选备份", token => Import(SelectedBackup(), "恢复 ClassIsland 备份", token));
         Add(replaceButtons, "导入本机 ClassIsland 数据", async token =>
         {
             var dialog = new OpenFolderDialog { Title = "选择原版 ClassIsland 的 Data 文件夹" };
@@ -113,10 +134,27 @@ internal sealed class ClassIslandPage : UserControl
             if (dialog.ShowDialog() == true) await Import(dialog.FolderName, "导入 ClassIsland 数据", token);
         });
         controls.Children.Add(replaceButtons);
-        void UpdateSelection(object sender, RoutedEventArgs args) =>
+        void UpdateSelection()
+        {
+            var entry = SelectedEntry;
             replaceButtons.IsEnabled = SelectedParts != ImportParts.None;
+            restore.IsEnabled = export.IsEnabled = inspect.IsEnabled = entry is not null;
+            useScope.Visibility = entry?.Kind == BackupKind.Partial ? Visibility.Visible : Visibility.Collapsed;
+            backupDetail.Text = entry is null ? "" : entry.Name + (entry.Kind == BackupKind.Partial
+                ? $"\n上次替换了{entry.Scope}。此快照包含当时的完整备份，实际替换范围以勾选项为准。" : "");
+        }
+        useScope.Click += (_, _) =>
+        {
+            if (SelectedEntry is not { Kind: BackupKind.Partial } entry) return;
+            settingsPart.IsChecked = entry.PreviousParts.HasFlag(ImportParts.Settings);
+            profilesPart.IsChecked = entry.PreviousParts.HasFlag(ImportParts.Profiles);
+            configPart.IsChecked = entry.PreviousParts.HasFlag(ImportParts.Config);
+            UpdateSelection();
+        };
+        backups.SelectionChanged += (_, _) => UpdateSelection();
         foreach (var option in options.Children.OfType<CheckBox>())
-            option.Click += UpdateSelection;
+            option.Click += (_, _) => UpdateSelection();
+        UpdateSelection();
         cancel.Click += (_, _) => { operation?.Cancel(); cancel.IsEnabled = false; };
         panel.Children.Add(cancel);
         Content = new ScrollViewer { Content = panel };
@@ -153,7 +191,9 @@ internal sealed class ClassIslandPage : UserControl
         (profilesPart.IsChecked == true ? ImportParts.Profiles : ImportParts.None) |
         (configPart.IsChecked == true ? ImportParts.Config : ImportParts.None);
 
-    private string SelectedBackup() => (backups.SelectedItem as DirectoryInfo)?.FullName
+    private BackupEntry? SelectedEntry => backups.SelectedItem as BackupEntry;
+
+    private string SelectedBackup() => SelectedEntry?.FullName
         ?? throw new InvalidOperationException("请先选择一个备份。");
 
     private async Task Import(string source, string title, CancellationToken token)
@@ -180,18 +220,37 @@ internal sealed class ClassIslandPage : UserControl
 
     private void LoadBackups(string? selected = null)
     {
-        selected ??= (backups.SelectedItem as DirectoryInfo)?.FullName;
-        backups.ItemsSource = ClassIslandDataImporter.ListBackups(host.DataDirectory)
-            .Select(path => new DirectoryInfo(path)).ToArray();
-        backups.SelectedItem = backups.Items.Cast<DirectoryInfo>().FirstOrDefault(x => x.FullName == selected);
+        catalog = ClassIslandDataImporter.ListBackups(host.DataDirectory).Select(BackupEntry.Parse).ToArray();
+        if (selected is not null) ResetFilters(selected);
+        else FilterBackups(SelectedEntry?.FullName);
     }
 
-    private void Add(Panel panel, string caption, Func<CancellationToken, Task> action)
+    private void ResetFilters(string? selected)
+    {
+        resettingFilters = true;
+        try { backupKind.SelectedIndex = 0; backupQuery.Clear(); }
+        finally { resettingFilters = false; }
+        FilterBackups(selected);
+    }
+
+    private void FilterBackups(string? selected)
+    {
+        if (resettingFilters) return;
+        BackupKind? kind = backupKind.SelectedIndex <= 0 ? null : (BackupKind)(backupKind.SelectedIndex - 1);
+        var matches = catalog.Where(entry => entry.Matches(kind, backupQuery.Text)).ToArray();
+        backups.ItemsSource = matches;
+        backups.SelectedItem = matches.FirstOrDefault(entry => entry.FullName == selected);
+        backupCount.Text = catalog.Length == 0 ? "暂无备份" : matches.Length == 0
+            ? "没有匹配的备份，请清除筛选。" : $"显示 {matches.Length} / {catalog.Length} 个备份";
+    }
+
+    private Button Add(Panel panel, string caption, Func<CancellationToken, Task> action)
     {
         var button = new Button { Content = caption, Margin = new Thickness(0, 0, 10, 10),
             Padding = new Thickness(14, 8, 14, 8), MinHeight = 40 };
         button.Click += async (_, _) => await Run(action);
         panel.Children.Add(button);
+        return button;
     }
 
     private async Task Run(Func<CancellationToken, Task> action)
