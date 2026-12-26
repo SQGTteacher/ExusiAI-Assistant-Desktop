@@ -78,7 +78,12 @@ internal static class ViewerPackageProbe
                     break;
                 }
                 await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => CheckTableRibbonAsync(csv)).Task.Unwrap();
-                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV export, WPF grid selection and Go To ribbon with filtered search");
+                var tsv = Path.Combine(directory, "schedule.tsv");
+                await ViewerDocumentExporter.ExportAsync(document, tsv);
+                Require((await File.ReadAllTextAsync(tsv)).Contains("2026-09-01\t08:30\t92.8%\t000042\t27:15:00\t", StringComparison.Ordinal),
+                    "XLSX to TSV export failed.");
+                await System.Windows.Application.Current.Dispatcher.InvokeAsync(() => CheckTableRibbonAsync(tsv)).Task.Unwrap();
+                checks.Add("Open XML: DOCX paragraphs, XLSX formatted cells, search, CSV/TSV export, WPF grid selection and Go To ribbon with filtered search");
             }
             var pdf = Path.Combine(directory, "sample.pdf");
             await WritePdfAsync(pdf);
@@ -105,16 +110,16 @@ internal static class ViewerPackageProbe
         finally { Directory.Delete(directory, recursive: true); }
     }
 
-    private static async Task CheckTableRibbonAsync(string csv)
+    private static async Task CheckTableRibbonAsync(string path)
     {
         var page = new FileViewerPage(new ViewerSettings(RememberRecentFiles: false));
         try
         {
-            await page.OpenFileAsync(csv);
+            await page.OpenFileAsync(path);
             if (!page.CanGoToLocation ||
                 System.Windows.LogicalTreeHelper.FindLogicalNode(page, "GoToLocation") is not System.Windows.Controls.TextBox box ||
                 box.Parent is not System.Windows.Controls.Panel group)
-                throw new InvalidOperationException("CSV navigation box missing.");
+                throw new InvalidOperationException("Table navigation box missing.");
 
             // No HWND in the package probe. Check the ribbon state and selection, not OS keyboard focus.
             Require(group.Visibility == System.Windows.Visibility.Collapsed, "Expected the initial Home ribbon.");
