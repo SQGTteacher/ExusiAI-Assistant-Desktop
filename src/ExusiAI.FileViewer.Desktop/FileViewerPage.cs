@@ -82,7 +82,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     {
         FontSize = 11,
         Opacity = 0.72,
-        Text = "TXT · Markdown · RTF · CSV · DOC/DOCX · XLSX · PPT/PPTX · PDF · 视频",
+        Text = "TXT · Markdown · RTF · CSV/TSV · DOC/DOCX · XLSX · PPT/PPTX · PDF · 视频",
         TextTrimming = TextTrimming.CharacterEllipsis,
         VerticalAlignment = VerticalAlignment.Center
     };
@@ -941,7 +941,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         var picker = new OpenFileDialog
         {
             Title = "选择要预览的文件",
-            Filter = "支持的文件|*.txt;*.md;*.markdown;*.rtf;*.csv;*.doc;*.docx;*.xlsx;*.ppt;*.pptx;*.pdf;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg|纯文本|*.txt|Markdown|*.md;*.markdown|RTF 文档|*.rtf|CSV|*.csv|Word 文档|*.doc;*.docx|Excel Open XML|*.xlsx|PowerPoint|*.ppt;*.pptx|PDF 文档|*.pdf|本地视频|*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg|计划支持的旧版 Excel 文件|*.xls|所有文件|*.*",
+            Filter = "支持的文件|*.txt;*.md;*.markdown;*.rtf;*.csv;*.tsv;*.doc;*.docx;*.xlsx;*.ppt;*.pptx;*.pdf;*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg|纯文本|*.txt|Markdown|*.md;*.markdown|RTF 文档|*.rtf|CSV / TSV|*.csv;*.tsv|Word 文档|*.doc;*.docx|Excel Open XML|*.xlsx|PowerPoint|*.ppt;*.pptx|PDF 文档|*.pdf|本地视频|*.mp4;*.m4v;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.flv;*.mpg;*.mpeg|计划支持的旧版 Excel 文件|*.xls|所有文件|*.*",
             CheckFileExists = true,
             Multiselect = false
         };
@@ -958,7 +958,7 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         await RefreshWelcomeAsync();
         title.Text = "尚未打开文件";
         documentMeta.Text = "安全只读查看器";
-        status.Text = "TXT · Markdown · RTF · CSV · DOC/DOCX · XLSX · PPT/PPTX · PDF · 视频";
+        status.Text = "TXT · Markdown · RTF · CSV/TSV · DOC/DOCX · XLSX · PPT/PPTX · PDF · 视频";
         DocumentClosed?.Invoke(this, EventArgs.Empty);
         return true;
     }
@@ -2043,14 +2043,24 @@ internal sealed class FileViewerPage : UserControl, IDisposable
         var dialog = new SaveFileDialog
         {
             Title = "导出安全提取内容",
-            FileName = baseName + "-export" + (tabular ? ".csv" : ".txt"),
+            FileName = baseName + "-export" + (tabular ? "" : ".txt"),
             Filter = spreadsheet
-                ? "CSV 原始值（保留数值精度）|*.csv|CSV 显示值（与预览一致）|*.csv"
-                : tabular ? "CSV 文件|*.csv" : "纯文本|*.txt",
+                ? "CSV 原始值（保留数值精度）|*.csv|CSV 显示值（与预览一致）|*.csv|TSV 原始值|*.tsv|TSV 显示值|*.tsv"
+                : tabular ? "CSV 文件|*.csv|TSV 文件|*.tsv" : "纯文本|*.txt",
             AddExtension = true,
             OverwritePrompt = true
         };
         if (dialog.ShowDialog() != true) return;
+
+        if (tabular)
+        {
+            var expected = dialog.FilterIndex > (spreadsheet ? 2 : 1) ? ".tsv" : ".csv";
+            if (!Path.GetExtension(dialog.FileName).Equals(expected, StringComparison.OrdinalIgnoreCase))
+            {
+                status.Text = $"文件类型和扩展名不一致，请使用 {expected} 后缀重新导出。";
+                return;
+            }
+        }
 
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(loadCancellation.Token);
         operationCancellation = operation;
@@ -2067,12 +2077,15 @@ internal sealed class FileViewerPage : UserControl, IDisposable
             {
                 await using var exportDocument = await Providers.OpenAsync(
                     document.Info.FilePath,
-                    spreadsheet ? ViewerOpenOptions.Default with { UseSpreadsheetDisplayValues = dialog.FilterIndex == 2 } : null,
+                    spreadsheet ? ViewerOpenOptions.Default with { UseSpreadsheetDisplayValues = dialog.FilterIndex is 2 or 4 } : null,
                     cancellationToken: operation.Token);
                 if (document is IWorkbookPreviewDocument currentWorkbook &&
                     exportDocument is IWorkbookPreviewDocument exportWorkbook)
                 {
-                    exportWorkbook.SelectWorksheet(currentWorkbook.ActiveWorksheetIndex);
+                    var sheet = currentWorkbook.WorksheetNames[currentWorkbook.ActiveWorksheetIndex];
+                    var index = Array.IndexOf(exportWorkbook.WorksheetNames.ToArray(), sheet);
+                    if (index < 0) throw new InvalidDataException("工作表已变化，请重新加载文件。");
+                    exportWorkbook.SelectWorksheet(index);
                 }
 
                 await ViewerDocumentExporter.ExportAsync(exportDocument, dialog.FileName, operation.Token);

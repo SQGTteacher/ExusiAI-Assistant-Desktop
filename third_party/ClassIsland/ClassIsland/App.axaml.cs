@@ -1080,6 +1080,17 @@ public partial class App : AppBase, IAppHost
 
         return builder.ConfigureServices((context, services) =>
         {
+            // The embedded session is shorter lived than the process. Late callbacks must
+            // not write to a disposed Windows EventLog. Keep ClassIsland and console logging.
+            // Default host descriptors are recreated on every resume, outside the cached list.
+            for (var i = services.Count - 1; i >= 0; i--)
+            {
+                var descriptor = services[i];
+                if (descriptor.ServiceType == typeof(ILoggerProvider) && !descriptor.IsKeyedService &&
+                    descriptor.ImplementationType == typeof(Microsoft.Extensions.Logging.EventLog.EventLogLoggerProvider))
+                    services.RemoveAt(i);
+            }
+
             if (_embeddedServiceDescriptors is null)
             {
                 var firstAppDescriptor = services.Count;

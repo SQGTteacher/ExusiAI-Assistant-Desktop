@@ -37,7 +37,8 @@ public static class ViewerDocumentExporter
                         await ExportTextAsync(text, writer, cancellationToken).ConfigureAwait(false);
                         break;
                     case ITabularPreviewDocument table:
-                        await ExportTableAsync(table, writer, cancellationToken).ConfigureAwait(false);
+                        var delimiter = Path.GetExtension(fullPath).Equals(".tsv", StringComparison.OrdinalIgnoreCase) ? '\t' : ',';
+                        await ExportTableAsync(table, writer, delimiter, cancellationToken).ConfigureAwait(false);
                         break;
                     case ISlidePreviewDocument slides:
                         await ExportSlidesAsync(slides, writer, cancellationToken).ConfigureAwait(false);
@@ -78,6 +79,7 @@ public static class ViewerDocumentExporter
     private static async Task ExportTableAsync(
         ITabularPreviewDocument document,
         TextWriter writer,
+        char delimiter,
         CancellationToken cancellationToken)
     {
         await foreach (var page in document.ReadPagesAsync(cancellationToken).ConfigureAwait(false))
@@ -85,7 +87,7 @@ public static class ViewerDocumentExporter
             foreach (var row in page.Rows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await writer.WriteLineAsync(string.Join(',', row.Select(EscapeCsv))).ConfigureAwait(false);
+                await writer.WriteLineAsync(string.Join(delimiter, row.Select(value => EscapeField(value, delimiter)))).ConfigureAwait(false);
             }
         }
     }
@@ -105,9 +107,9 @@ public static class ViewerDocumentExporter
         }
     }
 
-    private static string EscapeCsv(string value)
+    private static string EscapeField(string value, char delimiter)
     {
-        if (value.IndexOfAny(new[] { ',', '"', '\r', '\n' }) < 0) return value;
+        if (value.IndexOfAny(new[] { delimiter, '"', '\r', '\n' }) < 0) return value;
         return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";
     }
 }
