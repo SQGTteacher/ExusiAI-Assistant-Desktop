@@ -105,7 +105,7 @@ internal static class ClassIslandDataImporter
 
             // Cancellation ends here. Replacement must commit or recover the original data.
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(staging, pending);
+            MoveWithRetry(() => Directory.Move(staging, pending));
 
             var previous = Path.Combine(pending, backupName);
             incoming = Path.Combine(pending, "Incoming");
@@ -116,7 +116,7 @@ internal static class ClassIslandDataImporter
                 MoveManagedFiles(incoming, destination, parts);
 
                 // Publishing the previous data also marks the transaction as committed.
-                Directory.Move(previous, backup);
+                MoveWithRetry(() => Directory.Move(previous, backup));
             }
             catch (Exception replacementError)
             {
@@ -205,10 +205,41 @@ internal static class ClassIslandDataImporter
                 continue;
             }
             var target = Path.Combine(destination, name);
-            if ((attributes & FileAttributes.Directory) != 0) Directory.Move(entry, target);
-            else File.Move(entry, target);
+            MoveWithRetry(() =>
+            {
+                if ((attributes & FileAttributes.Directory) != 0) Directory.Move(entry, target);
+                else File.Move(entry, target);
+            });
         }
     }
+
+    // Windows can briefly retain handles after a session stops. Retry only the atomic rename,
+    // never the whole transaction. The original exception must reach rollback on exhaustion.
+    internal static void MoveWithRetry(Action move, Action<int>? wait = null)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                move();
+                return;
+            }
+            catch (Exception error) when (attempt < 6 && IsHandleConflict(error))
+            {
+                var delay = 25 << attempt;
+                if (wait is null) Thread.Sleep(delay);
+                else wait(delay);
+            }
+        }
+    }
+
+    private static bool IsHandleConflict(Exception error) =>
+        error is UnauthorizedAccessException ||
+        error is IOException && error.HResult is
+            5 or 32 or 33 or // Raw Win32 codes from directory moves
+            unchecked((int)0x80070005) or // Access denied during directory rename
+            unchecked((int)0x80070020) or // Sharing violation
+            unchecked((int)0x80070021);   // Lock violation
 
     private static void CheckDirectoryLink(string path)
     {
@@ -289,7 +320,7 @@ internal static class ClassIslandDataImporter
         {
             ReadSnapshot(source, staging, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.Move(staging, backup);
+            MoveWithRetry(() => Directory.Move(staging, backup));
             return backup;
         }
         finally
