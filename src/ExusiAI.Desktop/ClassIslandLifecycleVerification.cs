@@ -155,6 +155,7 @@ internal static partial class ClassIslandVerification
             if (events.GetName().Version?.Major != 9 || (sharedEvents is not null && !ReferenceEquals(sharedEvents, events)))
                 throw new InvalidOperationException($"Cycle {cycle}: SystemEvents was not shared across service sessions.");
             sharedEvents = events;
+            VerifySessionLogging(entryPoint, cycle);
             if ((int)InvokeEntryPoint(hostType!, activeHost!, "GetEmbeddedServiceGeneration")! != cycle ||
                 InvokeEntryPoint(hostType!, activeHost!, "GetEmbeddedServiceHostActive") is not true)
                 throw new InvalidOperationException($"Cycle {cycle}: managed service host was not rebuilt exactly once.");
@@ -594,6 +595,19 @@ internal static partial class ClassIslandVerification
         var registrations = (IDictionary)tray.GetField("s_trayIcons", BindingFlags.Static | BindingFlags.NonPublic)!.GetValue(null)!;
         if (registrations.Count != 0)
             throw new InvalidOperationException($"The embedded ClassIsland runtime created {registrations.Count} native tray registrations.");
+    }
+
+    private static void VerifySessionLogging(Type entryPoint, int cycle)
+    {
+        var provider = SharedAssembly(entryPoint, "Microsoft.Extensions.Logging.Abstractions")
+            .GetType("Microsoft.Extensions.Logging.ILoggerProvider", throwOnError: true)!;
+        var collection = typeof(IEnumerable<>).MakeGenericType(provider);
+        var providers = (IEnumerable)GetEmbeddedServices(entryPoint).GetService(collection)!;
+        var names = providers.Cast<object>().Select(item => item.GetType().FullName).ToArray();
+        if (names.Contains("Microsoft.Extensions.Logging.EventLog.EventLogLoggerProvider") ||
+            !names.Contains("ClassIsland.Services.Logging.AppLoggerProvider") ||
+            !names.Contains("ClassIsland.Services.Logging.FileLoggerProvider"))
+            throw new InvalidOperationException($"Cycle {cycle}: unexpected embedded logging providers: {string.Join(", ", names)}");
     }
 
     private static IServiceProvider GetEmbeddedServices(Type entryPoint)

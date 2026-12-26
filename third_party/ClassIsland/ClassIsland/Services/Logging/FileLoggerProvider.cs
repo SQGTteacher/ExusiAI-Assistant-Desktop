@@ -114,8 +114,12 @@ public class FileLoggerProvider : ILoggerProvider
 
     public void Dispose()
     {
-        _logWriter?.Close();
-        _loggers.Clear();
+        lock (_lock)
+        {
+            _canWrite = false;
+            _logWriter?.Close();
+            _loggers.Clear();
+        }
         GC.SuppressFinalize(this);
     }
 
