@@ -32,6 +32,8 @@ If ExusiAI exits while replacing ClassIsland data, the next ClassIsland startup 
 
 Both inspection and confirmation estimate added, modified, deleted and unchanged files by relative path and byte content. Confirmation compares staged files against the selected categories on disk before suspending the session. Unsaved edits and empty directories are excluded. An unreadable category or a tree exceeding 50,000 entries shows a warning instead of counts.
 
+Filter snapshots by origin or search by date, category, or folder name. The timestamp comes from the local snapshot name, so an external copy shows when it was added. Unrecognized names remain under **其他备份**. For a partial replacement, **勾选上次替换的类别** sets the shared import and restore checkboxes using the folder name. Review these choices before confirming. Missing categories still require a full restore to clear them.
+
 Choose **查看备份内容** to inspect a local snapshot without stopping the session. This checks the settings JSON object and counts files and bytes recursively in Profiles and Config. It does not validate individual timetable files. Both direct import and restore ask for confirmation after staging. With all three boxes checked (the default), missing or empty directories clear the corresponding current data. Files are replaced by category and never merged. Declining the prompt discards the staged copy without closing any windows.
 
 To move a snapshot to another installation, choose **导出所选备份** and copy the exported folder to the other device. On that device, choose **添加外部备份** to copy it into the local backup list. The current session keeps running while snapshots are transferred. Choose **恢复所选备份** when you are ready to apply the settings, profiles and Config.
