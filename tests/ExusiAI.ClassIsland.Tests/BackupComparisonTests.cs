@@ -95,5 +95,33 @@ public sealed class BackupComparisonTests : IDisposable
         Assert.False(Directory.Exists(Live));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task LiveLinksWarnButIncomingLinksAreRejected(bool liveLink)
+    {
+        Write(Source, "Settings.json", "{}");
+        Write(Live, "Settings.json", "{}");
+        var backup = await ClassIslandDataImporter.CreateBackupAsync(Live, default);
+        var target = root.CreateSubdirectory("Outside");
+        var link = Path.Combine(liveLink ? Live : Source, "Profiles");
+        try { Directory.CreateSymbolicLink(link, target.FullName); }
+        catch (UnauthorizedAccessException) when (OperatingSystem.IsWindows()) { return; }
+        catch (IOException e) when (OperatingSystem.IsWindows() && (e.HResult & 0xffff) == 1314) { return; }
+
+        if (liveLink)
+        {
+            Assert.Contains("Profiles：无法完整比较", await Preview());
+            var summary = await ClassIslandDataImporter.InspectBackupAsync(backup, Live, default);
+            Assert.Contains("Profiles：无法完整比较", summary);
+            Assert.Contains("Settings.json：新增 0，修改 0，删除 0，相同 1", summary);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() => ClassIslandDataImporter.ImportAsync(Source, Live,
+                () => throw new InvalidOperationException(), () => false, confirm: _ => throw new InvalidOperationException()));
+        }
+    }
+
     public void Dispose() => root.Delete(true);
 }

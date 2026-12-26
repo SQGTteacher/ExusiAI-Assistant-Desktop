@@ -446,7 +446,7 @@ internal static class ClassIslandDataImporter
                 }
                 lines.Add($"{name}：新增 {added:N0}，修改 {changed:N0}，删除 {current.Count:N0}，相同 {same:N0}");
             }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
             {
                 // Comparison is advisory. Do not report an unreadable tree as empty.
                 lines.Add($"{name}：无法完整比较，请先核对原文件。");
