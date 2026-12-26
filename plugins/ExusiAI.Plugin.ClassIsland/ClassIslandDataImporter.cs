@@ -76,6 +76,8 @@ internal static class ClassIslandDataImporter
         try
         {
             var preview = ReadSnapshot(source, incoming, cancellationToken, parts);
+            if (confirm is not null)
+                preview += CompareSnapshot(incoming, destination, parts, cancellationToken);
             if (parts.HasFlag(ImportParts.Settings) != parts.HasFlag(ImportParts.Profiles))
                 preview += Environment.NewLine + "未同时替换设置和课表，完成后可能需要重新选择课表。";
             cancellationToken.ThrowIfCancellationRequested();
@@ -342,7 +344,7 @@ internal static class ClassIslandDataImporter
             var source = NormalizeDirectory(backup);
             if (!ListBackups(dataDirectory).Contains(source, StringComparer.OrdinalIgnoreCase))
                 throw new InvalidDataException("所选备份已不可用，请刷新备份列表。");
-            return ReadSnapshot(source, null, token);
+            return ReadSnapshot(source, null, token) + CompareSnapshot(source, NormalizeDirectory(dataDirectory), ImportParts.All, token);
         }, token);
 
     // With a staging path, describe exactly the bytes copied for replacement.
@@ -419,6 +421,91 @@ internal static class ClassIslandDataImporter
             }
         }
         return (files, bytes);
+    }
+
+    private static string CompareSnapshot(string incoming, string live, ImportParts parts, CancellationToken token)
+    {
+        var lines = new List<string> { "预计文件变化（按当前磁盘内容，未计空目录）" };
+        var left = new byte[32768];
+        var right = new byte[left.Length];
+        foreach (var (part, name) in ManagedNames)
+        {
+            if (!parts.HasFlag(part)) continue;
+            token.ThrowIfCancellationRequested();
+            try
+            {
+                var current = IndexFiles(live, name, token);
+                var proposed = IndexFiles(incoming, name, token);
+                int added = 0, changed = 0, same = 0;
+                foreach (var (key, path) in proposed)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (!current.Remove(key, out var original)) added++;
+                    else if (SameContent(original, path, left, right, token)) same++;
+                    else changed++;
+                }
+                lines.Add($"{name}：新增 {added:N0}，修改 {changed:N0}，删除 {current.Count:N0}，相同 {same:N0}");
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Comparison is advisory. Do not report an unreadable tree as empty.
+                lines.Add($"{name}：无法完整比较，请先核对原文件。");
+            }
+        }
+        token.ThrowIfCancellationRequested();
+        return Environment.NewLine + Environment.NewLine + string.Join(Environment.NewLine, lines);
+    }
+
+    private static Dictionary<string, string> IndexFiles(string root, string name, CancellationToken token)
+    {
+        var files = new Dictionary<string, string>(OperatingSystem.IsWindows()
+            ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
+        var path = Path.Combine(root, name);
+        FileAttributes attributes;
+        try
+        {
+            CheckDirectoryLink(root);
+            attributes = File.GetAttributes(path);
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return files; }
+
+        var pending = new Stack<(string Path, FileAttributes Attributes)>();
+        pending.Push((path, attributes));
+        var entries = 1;
+        while (pending.TryPop(out var item))
+        {
+            token.ThrowIfCancellationRequested();
+            if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException($"数据目录包含链接：{item.Path}");
+            if ((item.Attributes & FileAttributes.Directory) == 0)
+            {
+                if (!files.TryAdd(Path.GetRelativePath(root, item.Path), item.Path))
+                    throw new IOException("文件名冲突。");
+                continue;
+            }
+            foreach (var entry in Directory.EnumerateFileSystemEntries(item.Path))
+            {
+                token.ThrowIfCancellationRequested();
+                if (++entries > 50000) throw new IOException("文件过多，已停止比较。");
+                pending.Push((entry, File.GetAttributes(entry)));
+            }
+        }
+        return files;
+    }
+
+    private static bool SameContent(string original, string incoming, byte[] left, byte[] right, CancellationToken token)
+    {
+        using var a = File.Open(original, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var b = File.OpenRead(incoming);
+        if (a.Length != b.Length) return false;
+        while (true)
+        {
+            token.ThrowIfCancellationRequested();
+            var count = a.ReadAtLeast(left, left.Length, throwOnEndOfStream: false);
+            if (b.ReadAtLeast(right, right.Length, throwOnEndOfStream: false) != count ||
+                !left.AsSpan(0, count).SequenceEqual(right.AsSpan(0, count))) return false;
+            if (count < left.Length) return true;
+        }
     }
 
     private static void CopyFile(string source, string target, CancellationToken cancellationToken)

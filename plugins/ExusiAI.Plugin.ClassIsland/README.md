@@ -30,6 +30,8 @@ Partial replacement requires an initialized data folder. The importer validates 
 
 If ExusiAI exits while replacing ClassIsland data, the next ClassIsland startup automatically restores the previous data. Once the pre-import backup has been published, the replacement is complete and the next startup keeps the new data.
 
+Both inspection and confirmation estimate added, modified, deleted and unchanged files by relative path and byte content. Confirmation compares staged files against the selected categories on disk before suspending the session. Unsaved edits and empty directories are excluded. An unreadable category or a tree exceeding 50,000 entries shows a warning instead of counts.
+
 Choose **查看备份内容** to inspect a local snapshot without stopping the session. This checks the settings JSON object and counts files and bytes recursively in Profiles and Config. It does not validate individual timetable files. Both direct import and restore ask for confirmation after staging. With all three boxes checked (the default), missing or empty directories clear the corresponding current data. Files are replaced by category and never merged. Declining the prompt discards the staged copy without closing any windows.
 
 To move a snapshot to another installation, choose **导出所选备份** and copy the exported folder to the other device. On that device, choose **添加外部备份** to copy it into the local backup list. The current session keeps running while snapshots are transferred. Choose **恢复所选备份** when you are ready to apply the settings, profiles and Config.
