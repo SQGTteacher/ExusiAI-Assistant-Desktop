@@ -168,6 +168,21 @@ internal static class ViewerPackageProbe
         table.Clear();
         Require(table.RowCount == 0 && table.VisibleColumnCount == 0 && table.SelectedValue.Length == 0,
             "Grid retained the previous worksheet.");
+
+        var empty = table.StatisticsText;
+        table.Append(new TabularPage(1, [System.Collections.Immutable.ImmutableArray.CreateRange(
+            Enumerable.Repeat("", 64).Concat(new[] { "60", "缺考", "100" }))], true) { SourceRows = [42] });
+        Require(table.SelectCell(new(42, 65)), "Unable to select the first grade in group two.");
+        var grid = table.Children.OfType<System.Windows.Controls.DataGrid>().Single();
+        var row = grid.Items[0];
+        grid.SelectedCells.Add(new System.Windows.Controls.DataGridCellInfo(row, grid.Columns[3]));
+        grid.SelectedCells.Add(new System.Windows.Controls.DataGridCellInfo(row, grid.Columns[0]));
+        Require(table.StatisticsText == "已选 2 格   数值 2   合计 160   平均 80   最小 60   最大 100",
+            "Multi-selection statistics included the row header or used the wrong column group.");
+        Require(table.SelectCell(new(42, 1)) && table.StatisticsText == "已选 1 格   数值 0",
+            "Navigation retained previous selection totals.");
+        table.Clear();
+        Require(table.StatisticsText == empty, "Clearing the table retained selection statistics.");
     }
 
     private static async Task CheckTextAsync(ViewerDocument document, string marker)
