@@ -1,3 +1,4 @@
+using System.Windows.Controls;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
@@ -183,6 +184,56 @@ internal static class ViewerPackageProbe
             "Navigation retained previous selection totals.");
         table.Clear();
         Require(table.StatisticsText == empty, "Clearing the table retained selection statistics.");
+        CheckTableView(table, grid);
+    }
+
+    private static void CheckTableView(TablePreviewGrid table, DataGrid grid)
+    {
+        var tools = table.Children.OfType<WrapPanel>().Single();
+        var freeze = tools.Children.OfType<CheckBox>().Single();
+        var target = tools.Children.OfType<ComboBox>().Single();
+        var query = tools.Children.OfType<TextBox>().Single();
+        void Click(string title) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, title))
+            .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        void Expect(params string[] names)
+        {
+            var printed = table.PrintText(4096).Split(Environment.NewLine, StringSplitOptions.None);
+            Require(printed.Select(line => line.Split("  │  ")[0]).SequenceEqual(names),
+                $"Unexpected table view: {string.Join(", ", printed)}");
+        }
+
+        table.Append(new TabularPage(1, [["姓名", "班级", "成绩"], ["甲", "A", "10"],
+            ["乙", "B", "2"], ["丙", "A"]], false) { SourceRows = [1, 3, 4, 8] });
+        freeze.IsChecked = true;
+        freeze.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Require(grid.Items.Count == 3 && Equals(grid.Columns[3].Header, "C\n成绩"),
+            "The frozen row was not moved to the column headers.");
+        target.SelectedIndex = 2;
+        Click("升序");
+        Expect("姓名", "乙", "甲", "丙");
+        Click("降序");
+        Expect("姓名", "甲", "乙", "丙");
+        target.SelectedIndex = 1;
+        query.Text = "a";
+        Click("筛选");
+        Expect("姓名", "甲", "丙");
+        table.Append(new TabularPage(5, [["丁", "A", "12"], ["戊", "B", "90"], ["己", "A", "10"]], true)
+            { SourceRows = [9, 10, 11] });
+        Expect("姓名", "丁", "甲", "己", "丙");
+        Require(table.SelectCell(new(9, 3)) && table.SelectedAddress == "C9" && table.SelectedValue == "12",
+            "Sorted selection lost the source address.");
+        query.Text = "absent";
+        Click("筛选");
+        Require(grid.Items.Count == 0 && table.SelectedValue == "", "Empty filter retained stale cells.");
+        Require(table.SelectCell(new(4, 3)) && table.SelectedValue == "2" && grid.Items.Count == 6,
+            "Jump did not reveal a filtered row.");
+        Click("重置视图");
+        Expect("姓名", "甲", "乙", "丙", "丁", "戊", "己");
+        Require(Equals(grid.Columns[3].Header, "C") && freeze.IsChecked == false, "Reset retained a frozen header.");
+        Click("降序");
+        table.Clear();
+        table.Append(new TabularPage(1, [["first", "1"], ["second", "2"]], true));
+        Expect("first", "second");
     }
 
     private static async Task CheckTextAsync(ViewerDocument document, string marker)

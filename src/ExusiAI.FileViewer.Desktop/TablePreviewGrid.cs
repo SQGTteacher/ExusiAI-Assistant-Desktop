@@ -10,7 +10,7 @@ using ExusiAI.FileViewer.Core;
 namespace ExusiAI.FileViewer.Desktop;
 
 /// <summary>Read-only grid. Bound the number of WPF columns independently of worksheet width.</summary>
-internal sealed class TablePreviewGrid : DockPanel
+internal sealed partial class TablePreviewGrid : DockPanel
 {
     private const int GroupSize = 64;
     private readonly ObservableCollection<GridRow> rows = [];
@@ -58,6 +58,8 @@ internal sealed class TablePreviewGrid : DockPanel
 
     public TablePreviewGrid()
     {
+        view = new ListCollectionView(rows);
+        AddViewTools();
         var bar = new DockPanel { Margin = new Thickness(10, 6, 10, 6) };
         pager.Children.Add(previous);
         pager.Children.Add(range);
@@ -93,7 +95,7 @@ internal sealed class TablePreviewGrid : DockPanel
         textStyle.Setters.Add(new Setter(MarginProperty, new Thickness(9, 6, 9, 6)));
         textStyle.Setters.Add(new Setter(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis));
         CellFontSize = 14;
-        grid.ItemsSource = rows;
+        grid.ItemsSource = view;
         grid.Columns.Add(new DataGridTextColumn
         {
             Header = "#",
@@ -125,9 +127,11 @@ internal sealed class TablePreviewGrid : DockPanel
     {
         // The caller reports an oversized view. Stop once it can make that decision.
         var text = new System.Text.StringBuilder();
-        foreach (var row in rows)
+        var first = true;
+        foreach (var row in PrintableRows())
         {
-            if (!ReferenceEquals(row, rows[0])) text.AppendLine();
+            if (!first) text.AppendLine();
+            first = false;
             for (var i = 0; i < row.Cells.Length; i++)
             {
                 if (i > 0) text.Append("  │  ");
@@ -142,6 +146,7 @@ internal sealed class TablePreviewGrid : DockPanel
     public void Clear()
     {
         rows.Clear();
+        ResetView();
         width = 0;
         ChangeGroup(1);
     }
@@ -160,6 +165,12 @@ internal sealed class TablePreviewGrid : DockPanel
     {
         var row = rows.FirstOrDefault(item => item.Number == cell.Row);
         if (row is null || cell.Column < 1 || cell.Column > width) return false;
+        if (ReferenceEquals(row, pinned) || !Matches(row))
+        {
+            if (ReferenceEquals(row, pinned)) freeze.IsChecked = false;
+            if (!Matches(row)) ClearFilter();
+            else ApplyView();
+        }
         var group = (cell.Column - 1) / GroupSize * GroupSize + 1;
         if (firstColumn != group) ChangeGroup(group);
         var column = grid.Columns[cell.Column - firstColumn + 1];
@@ -177,12 +188,13 @@ internal sealed class TablePreviewGrid : DockPanel
         grid.SelectedCells.Clear();
         if (grid.CurrentCell.IsValid) grid.CurrentCell = default;
         while (grid.Columns.Count > 1) grid.Columns.RemoveAt(grid.Columns.Count - 1);
+        target.Items.Clear();
         firstColumn = start;
         UpdateStatistics();
         ExtendColumns();
         address.Text = "单元格";
         value.Clear();
-        if (grid.IsLoaded && rows.Count > 0 && grid.Columns.Count > 1)
+        if (grid.IsLoaded && view.Count > 0 && grid.Columns.Count > 1)
             grid.ScrollIntoView(null, grid.Columns[1]);
     }
 
@@ -191,6 +203,7 @@ internal sealed class TablePreviewGrid : DockPanel
         var end = Math.Min(width, firstColumn + GroupSize - 1);
         for (var column = firstColumn + VisibleColumnCount; column <= end; column++)
         {
+            target.Items.Add(TableCellAddress.ColumnName(column));
             grid.Columns.Add(new DataGridTextColumn
             {
                 Header = TableCellAddress.ColumnName(column),
@@ -199,6 +212,8 @@ internal sealed class TablePreviewGrid : DockPanel
                 Width = 146
             });
         }
+        if (target.SelectedIndex < 0 && target.Items.Count > 0) target.SelectedIndex = 0;
+        RefreshHeaders();
         pager.Visibility = width > GroupSize ? Visibility.Visible : Visibility.Collapsed;
         previous.IsEnabled = firstColumn > 1;
         next.IsEnabled = end < width;
