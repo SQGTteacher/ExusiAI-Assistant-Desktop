@@ -13,7 +13,7 @@ namespace ExusiAI.FileViewer.Desktop;
 internal sealed partial class TablePreviewGrid : DockPanel
 {
     private const int GroupSize = 64;
-    private readonly ObservableCollection<GridRow> rows = [];
+    private ObservableCollection<GridRow> rows = [];
     private readonly DataGrid grid = new()
     {
         IsReadOnly = true,
@@ -118,6 +118,36 @@ internal sealed partial class TablePreviewGrid : DockPanel
         }
     }
 
+    internal event Action? LoadRequested;
+    internal event Action? ExportRequested;
+    internal bool FullTable { get; private set; }
+
+    internal ImmutableArray<string>[] Snapshot() => PrintableRows().Select(row => row.Cells).ToArray();
+
+    internal void ReplaceAll(IReadOnlyList<TabularPage> pages)
+    {
+        var loaded = new ObservableCollection<GridRow>();
+        var columns = 0;
+        foreach (var page in pages)
+            for (var i = 0; i < page.Rows.Length; i++)
+            {
+                loaded.Add(new GridRow(page.RowNumber(i), page.Rows[i]));
+                columns = Math.Max(columns, page.Rows[i].Length);
+            }
+
+        var selected = target.SelectedIndex;
+        rows = loaded;
+        view = new ListCollectionView(rows);
+        grid.ItemsSource = view;
+        width = columns;
+        FullTable = true;
+        if (sortColumn > width) sortColumn = 0;
+        if (filterColumn > width) filterColumn = 0;
+        ChangeGroup(firstColumn <= width ? firstColumn : 1);
+        if (selected >= 0 && selected < target.Items.Count) target.SelectedIndex = selected;
+        ApplyView();
+    }
+
     public int RowCount => rows.Count;
     internal string StatisticsText => statistics.Text;
     public string SelectedAddress => address.Text;
@@ -145,6 +175,8 @@ internal sealed partial class TablePreviewGrid : DockPanel
 
     public void Clear()
     {
+        FullTable = false;
+        autoWidth.IsChecked = false;
         rows.Clear();
         ResetView();
         width = 0;
@@ -209,7 +241,9 @@ internal sealed partial class TablePreviewGrid : DockPanel
                 Header = TableCellAddress.ColumnName(column),
                 Binding = new Binding($"[{column - 1}]") { Mode = BindingMode.OneWay },
                 ElementStyle = textStyle,
-                Width = 146
+                MinWidth = 60,
+                MaxWidth = 460,
+                Width = autoWidth.IsChecked == true ? DataGridLength.Auto : new DataGridLength(146)
             });
         }
         if (target.SelectedIndex < 0 && target.Items.Count > 0) target.SelectedIndex = 0;
