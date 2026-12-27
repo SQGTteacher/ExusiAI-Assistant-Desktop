@@ -449,7 +449,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         saveButton.IsEnabled = false;
         saveButton.Click += async (_, _) => await SaveCurrentDocumentAsync();
         saveAsButton.Click += async (_, _) => await SaveAsCurrentDocumentAsync();
-        editButton.Click += (_, _) => ToggleTextEditing();
+        editButton.Click += async (_, _) =>
+        {
+            if (document is StreamingCsvDocument) await EditSourceTableAsync();
+            else ToggleTextEditing();
+        };
         undoButton.Click += (_, _) => ApplicationCommands.Undo.Execute(null, textPreview);
         redoButton.Click += (_, _) => ApplicationCommands.Redo.Execute(null, textPreview);
         cutButton.Click += (_, _) => ApplicationCommands.Cut.Execute(null, textPreview);
@@ -2759,6 +2763,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private void UpdateDocumentCommandState()
     {
         var hasDocument = document is not null;
+        if (document is StreamingCsvDocument) editButton.IsEnabled = operationCancellation is null;
         reloadButton.IsEnabled = hasDocument && operationCancellation is null;
         documentInfoButton.IsEnabled = hasDocument;
         openFolderButton.IsEnabled = hasDocument;
@@ -2995,6 +3000,40 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         catch (InvalidDataException) { }
     }
 
+    private async Task EditSourceTableAsync()
+    {
+        if (document is not StreamingCsvDocument source || loadCancellation is null ||
+            operationCancellation is not null || shuttingDown) return;
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(loadCancellation.Token);
+        operationCancellation = operation;
+        cancelButton.IsEnabled = true;
+        UpdateDocumentCommandState();
+        status.Text = "正在按原始顺序读取完整表格…";
+        string? reopen = null;
+        try
+        {
+            var model = await Task.Run(() => TableEditSession.OpenAsync(source.Info.FilePath, operation.Token));
+            if (operation.IsCancellationRequested || shuttingDown || document != source) return;
+            cancelButton.IsEnabled = false;
+            var editor = new TableEditorWindow(model) { Owner = Window.GetWindow(this) };
+            editor.ShowDialog();
+            if (editor.WroteFile) reopen = model.FilePath;
+            else status.Text = "已返回表格预览。";
+        }
+        catch (OperationCanceledException) { status.Text = "已取消读取。"; }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            status.Text = $"无法编辑表格：{ex.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(operationCancellation, operation)) operationCancellation = null;
+            cancelButton.IsEnabled = tableJump is not null || searchCancellation is not null;
+            UpdateDocumentCommandState();
+        }
+        if (reopen is not null && !shuttingDown && document == source) await OpenAsync(reopen);
+    }
+
     private void ToggleTextEditing()
     {
         if (document is not IEditableTextDocument || !textPreviewFullyLoaded)
@@ -3058,6 +3097,14 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         modeChipText.Text = editable
             ? isDirty ? "已修改" : editing ? "编辑中" : markdownPreviewMode || pagePreviewMode ? "预览" : "可编辑"
             : "只读";
+
+        if (document is StreamingCsvDocument)
+        {
+            editButton.Visibility = Visibility.Visible;
+            editButton.IsEnabled = operationCancellation is null;
+            editButton.Content = "编辑原表";
+            modeChipText.Text = "表格预览";
+        }
 
         if (document is not null)
             title.Text = document.Info.DisplayName + (isDirty ? " *" : string.Empty);

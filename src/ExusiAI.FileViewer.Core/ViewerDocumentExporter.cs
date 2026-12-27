@@ -133,7 +133,7 @@ public static class ViewerDocumentExporter
     private static Task WriteRowAsync(TextWriter writer, IEnumerable<string> row, char delimiter) =>
         writer.WriteLineAsync(string.Join(delimiter, row.Select(value => EscapeField(value, delimiter))));
 
-    private static string EscapeField(string value, char delimiter)
+    internal static string EscapeField(string value, char delimiter)
     {
         if (value.IndexOfAny(new[] { delimiter, '"', '\r', '\n' }) < 0) return value;
         return $"\"{value.Replace("\"", "\"\"", StringComparison.Ordinal)}\"";

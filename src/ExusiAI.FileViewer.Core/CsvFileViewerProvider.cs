@@ -78,7 +78,7 @@ public sealed class StreamingCsvDocument : ViewerDocument, ITabularPreviewDocume
     }
 }
 
-internal sealed class CsvRecordParser(TextReader reader, char delimiter, int maximumFields, int maximumFieldCharacters)
+internal sealed class CsvRecordParser(TextReader reader, char delimiter, int maximumFields, int maximumFieldCharacters, bool strict = false)
 {
     private readonly char[] buffer = new char[8192];
     private int offset;
@@ -121,6 +121,8 @@ internal sealed class CsvRecordParser(TextReader reader, char delimiter, int max
                     continue;
                 }
 
+                if (strict && next >= 0 && next != delimiter && next != '\r' && next != '\n')
+                    throw new InvalidDataException("引号结束后存在额外字符，无法无损编辑。");
                 inQuotes = false;
                 pending = next;
                 continue;
@@ -142,6 +144,8 @@ internal sealed class CsvRecordParser(TextReader reader, char delimiter, int max
                 case '\n':
                     AddField(fields, field);
                     return fields.ToImmutable();
+                case '"' when strict:
+                    throw new InvalidDataException("字段内存在未转义的引号，无法无损编辑。");
                 default:
                     Append(field, character);
                     break;

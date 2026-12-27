@@ -71,6 +71,29 @@ internal static class ViewerPackageProbe
                 await gradePage.OpenFileAsync(grades);
                 await gradePage.RunTableActionAsync(false);
                 Require(gradePage.HasFullTable(605), "Whole-table load missed later CSV pages.");
+                var session = await TableEditSession.OpenAsync(grades);
+                var editor = new TableEditorWindow(session);
+                try
+                {
+                    var panel = (DockPanel)editor.Content;
+                    var tools = panel.Children.OfType<WrapPanel>().Single();
+                    void Click(string label) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, label))
+                        .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    Click("上插行");
+                    Click("右插列");
+                    Require(session.Rows.Count == 606 && session.Width == 3, "Editing toolbar failed to insert.");
+                    Click("撤销");
+                    Click("撤销");
+                    Require(!session.Dirty && session.Width == 2, "Undo did not return to source.");
+                    Click("重做");
+                    Click("删除行");
+                    Require(session.Rows.Count == 605, "Redo or delete failed.");
+                }
+                finally
+                {
+                    while (session.CanUndo) session.Undo();
+                    editor.Close();
+                }
             }).Task.Unwrap();
 
             var workbook = await ExtractAsync(fixtures, directory, "schedule.xlsx");
