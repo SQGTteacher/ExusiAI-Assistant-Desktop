@@ -20,7 +20,7 @@ using SlideLine = System.Windows.Shapes.Line;
 
 namespace ExusiAI.FileViewer.Desktop;
 
-internal sealed class FileViewerPage : UserControl, IDisposable
+internal sealed partial class FileViewerPage : UserControl, IDisposable
 {
     private const int InitialDocumentPages = 20;
     private const int ApproximateTextCharactersPerPage = 3_000;
@@ -333,6 +333,8 @@ internal sealed class FileViewerPage : UserControl, IDisposable
     public FileViewerPage(ViewerSettings settings)
     {
         this.settings = settings;
+        tablePreview.LoadRequested += async () => await RunTableActionAsync(false);
+        tablePreview.ExportRequested += async () => await RunTableActionAsync(true);
         videoPreview.BackRequested += (_, _) =>
         {
             CloseVideo();

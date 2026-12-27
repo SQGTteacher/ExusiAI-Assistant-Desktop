@@ -63,6 +63,16 @@ internal static class ViewerPackageProbe
                 await CheckTextAsync(document, "PackageBodyMarker");
                 await CheckTextAsync(document, "PackageTableMarker");
             }
+            var grades = Path.Combine(directory, "grades.csv");
+            await File.WriteAllLinesAsync(grades, Enumerable.Range(1, 605).Select(i => $"student,{i}"));
+            await System.Windows.Application.Current.Dispatcher.InvokeAsync(async () =>
+            {
+                using var gradePage = new FileViewerPage(new ViewerSettings(RememberRecentFiles: false));
+                await gradePage.OpenFileAsync(grades);
+                await gradePage.RunTableActionAsync(false);
+                Require(gradePage.HasFullTable(605), "Whole-table load missed later CSV pages.");
+            }).Task.Unwrap();
+
             var workbook = await ExtractAsync(fixtures, directory, "schedule.xlsx");
             await using (var document = await new XlsxFileViewerProvider().OpenAsync(workbook, ViewerOpenOptions.Default, CancellationToken.None))
             {
@@ -190,8 +200,10 @@ internal static class ViewerPackageProbe
     private static void CheckTableView(TablePreviewGrid table, DataGrid grid)
     {
         var tools = table.Children.OfType<WrapPanel>().Single();
-        var freeze = tools.Children.OfType<CheckBox>().Single();
-        var target = tools.Children.OfType<ComboBox>().Single();
+        var freeze = tools.Children.OfType<CheckBox>().First();
+        var auto = tools.Children.OfType<CheckBox>().Last();
+        var target = tools.Children.OfType<ComboBox>().First();
+        var mode = tools.Children.OfType<ComboBox>().Last();
         var query = tools.Children.OfType<TextBox>().Single();
         void Click(string title) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, title))
             .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
@@ -220,6 +232,9 @@ internal static class ViewerPackageProbe
         table.Append(new TabularPage(5, [["丁", "A", "12"], ["戊", "B", "90"], ["己", "A", "10"]], true)
             { SourceRows = [9, 10, 11] });
         Expect("姓名", "丁", "甲", "己", "丙");
+        auto.IsChecked = true;
+        auto.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        Require(grid.Columns[1].Width.IsAuto && grid.Columns[1].MaxWidth == 460, "Auto width not applied.");
         Require(table.SelectCell(new(9, 3)) && table.SelectedAddress == "C9" && table.SelectedValue == "12",
             "Sorted selection lost the source address.");
         query.Text = "absent";
@@ -230,7 +245,27 @@ internal static class ViewerPackageProbe
         Click("重置视图");
         Expect("姓名", "甲", "乙", "丙", "丁", "戊", "己");
         Require(Equals(grid.Columns[3].Header, "C") && freeze.IsChecked == false, "Reset retained a frozen header.");
+        table.Clear();
+        table.Append(new TabularPage(1, [["名字", "分数"], ["甲", "-1.5"], ["乙", "10"]], false));
+        freeze.IsChecked = true;
+        freeze.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+        target.SelectedIndex = 1;
         Click("降序");
+        mode.SelectedItem = "区间";
+        query.Text = "-1.5..10";
+        Click("筛选");
+        table.ReplaceAll([new TabularPage(1, [["名字", "分数"], ["甲", "-1.5"], ["乙", "10"]], false),
+            new TabularPage(4, [["丙", "6"], ["丁", "缺考"], ["戊", "11"], ["己", ""]], true)]);
+        Expect("名字", "乙", "丙", "甲");
+        Require(table.Snapshot().Select(r => r[0]).SequenceEqual(new[] { "名字", "乙", "丙", "甲" }),
+            "Result snapshot lost header or sorted row order.");
+        query.Text = "10..5";
+        Click("筛选");
+        Expect("名字", "乙", "丙", "甲");
+        mode.SelectedItem = "≥";
+        query.Text = "10";
+        Click("筛选");
+        Expect("名字", "戊", "乙");
         table.Clear();
         table.Append(new TabularPage(1, [["first", "1"], ["second", "2"]], true));
         Expect("first", "second");

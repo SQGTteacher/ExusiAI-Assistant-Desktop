@@ -10,9 +10,17 @@ namespace ExusiAI.FileViewer.Desktop;
 
 internal sealed partial class TablePreviewGrid
 {
-    private readonly ListCollectionView view;
+    private ListCollectionView view;
+    private readonly ComboBox condition = new()
+    {
+        ItemsSource = new[] { "包含", "=", "≠", ">", "≥", "<", "≤", "区间" },
+        SelectedIndex = 0, MinWidth = 72, ToolTip = "数值条件仅匹配普通十进制数，闭区间示例：60..90"
+    };
+    private readonly CheckBox autoWidth = new() { Content = "自动列宽", VerticalAlignment = VerticalAlignment.Center };
+    private string applied = "包含";
+    private decimal lower, upper;
     private readonly ComboBox target = new() { MinWidth = 66, ToolTip = "选择当前列组中的操作列" };
-    private readonly TextBox query = new() { Width = 136, MaxLength = 256, ToolTip = "包含文字，不区分大小写。回车应用，留空清除筛选" };
+    private readonly TextBox query = new() { Width = 136, MaxLength = 256, ToolTip = "输入文字、数字或闭区间（60..90），回车应用，留空清除筛选" };
     private readonly CheckBox freeze = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly TextBlock summary = new() { TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(10, 0, 10, 4) };
     private GridRow? pinned;
@@ -42,6 +50,7 @@ internal sealed partial class TablePreviewGrid
         Add(target);
         Command("升序", () => Sort(false));
         Command("降序", () => Sort(true));
+        Add(condition);
         Add(query);
         query.KeyDown += (_, e) =>
         {
@@ -52,6 +61,14 @@ internal sealed partial class TablePreviewGrid
         Command("筛选", Filter);
         Command("清除筛选", ClearFilter);
         Command("重置视图", ResetView);
+        Add(autoWidth);
+        autoWidth.Click += (_, _) =>
+        {
+            foreach (var column in grid.Columns.Skip(1))
+                column.Width = autoWidth.IsChecked == true ? DataGridLength.Auto : new DataGridLength(146);
+        };
+        Command("加载全表", () => LoadRequested?.Invoke());
+        Command("导出结果", () => ExportRequested?.Invoke());
         summary.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
         SetDock(tools, Dock.Top);
         SetDock(summary, Dock.Top);
@@ -70,13 +87,29 @@ internal sealed partial class TablePreviewGrid
     private void Filter()
     {
         if (target.SelectedIndex < 0) return;
-        needle = query.Text.Trim();
+        var input = query.Text.Trim();
+        var mode = condition.SelectedItem as string ?? "包含";
+        if (input.Length > 0 && mode != "包含")
+        {
+            var parts = mode == "区间" ? input.Split("..", StringSplitOptions.None) : new[] { input };
+            if (parts.Length != (mode == "区间" ? 2 : 1) ||
+                !Number(parts[0], out var start) || !Number(parts[^1], out var end) || start > end)
+            {
+                summary.Text = "条件未应用，请输入数字或从小到大的闭区间（例如 60..90）。";
+                return;
+            }
+            lower = start;
+            upper = end;
+        }
+        applied = mode;
+        needle = input;
         filterColumn = needle.Length == 0 ? 0 : firstColumn + target.SelectedIndex;
         ApplyView();
     }
 
     private void ClearFilter()
     {
+        condition.SelectedIndex = 0;
         query.Clear();
         needle = "";
         filterColumn = 0;
@@ -90,8 +123,25 @@ internal sealed partial class TablePreviewGrid
         ClearFilter();
     }
 
-    private bool Matches(GridRow row) => filterColumn == 0 ||
-        row[filterColumn - 1].Contains(needle, StringComparison.OrdinalIgnoreCase);
+    private static bool Number(ReadOnlySpan<char> text, out decimal number) =>
+        decimal.TryParse(text.Trim(), NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+            CultureInfo.InvariantCulture, out number);
+
+    private bool Matches(GridRow row)
+    {
+        if (filterColumn == 0) return true;
+        var value = row[filterColumn - 1];
+        if (applied == "包含") return value.Contains(needle, StringComparison.OrdinalIgnoreCase);
+        if (!Number(value, out var n)) return false;
+        return applied switch
+        {
+            "=" => n == lower, "≠" => n != lower,
+            ">" => n > lower, "≥" => n >= lower,
+            "<" => n < lower, "≤" => n <= lower,
+            "区间" => n >= lower && n <= upper,
+            _ => false
+        };
+    }
 
     private void ApplyView()
     {
@@ -128,10 +178,10 @@ internal sealed partial class TablePreviewGrid
             grid.Columns[i].Header = name;
         }
 
-        var label = $"已加载 {rows.Count:N0} 行 · 显示 {view.Count:N0} 行";
+        var label = $"{(FullTable ? "全表" : "已加载")} {rows.Count:N0} 行 · 显示 {view.Count:N0} 行";
         if (pinned is not null) label += "（另含冻结首行）";
         if (sortColumn > 0) label += $" · {TableCellAddress.ColumnName(sortColumn)} 列{(descending ? "降序" : "升序")}";
-        if (filterColumn > 0) label += $" · {TableCellAddress.ColumnName(filterColumn)} 列包含「{needle}」";
+        if (filterColumn > 0) label += $" · {TableCellAddress.ColumnName(filterColumn)} 列{applied}「{needle}」";
         summary.Text = label;
         summary.ToolTip = label;
     }
@@ -151,9 +201,8 @@ internal sealed partial class TablePreviewGrid
             var a = left[index].AsSpan().Trim();
             var b = right[index].AsSpan().Trim();
             if (a.IsEmpty != b.IsEmpty) return a.IsEmpty ? 1 : -1;
-            const NumberStyles style = NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint;
-            var an = decimal.TryParse(a, style, CultureInfo.InvariantCulture, out var av);
-            var bn = decimal.TryParse(b, style, CultureInfo.InvariantCulture, out var bv);
+            var an = Number(a, out var av);
+            var bn = Number(b, out var bv);
             var order = an != bn ? (an ? -1 : 1) :
                 an ? av.CompareTo(bv) : a.CompareTo(b, StringComparison.OrdinalIgnoreCase);
             if (order == 0) return left.Number.CompareTo(right.Number);

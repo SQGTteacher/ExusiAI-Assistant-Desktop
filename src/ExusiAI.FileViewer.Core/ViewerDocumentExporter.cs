@@ -10,6 +10,22 @@ public static class ViewerDocumentExporter
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(document);
+        await WriteAsync(document, null, destinationPath, cancellationToken).ConfigureAwait(false);
+    }
+
+    public static Task ExportViewAsync(ViewerDocument document,
+        IReadOnlyList<System.Collections.Immutable.ImmutableArray<string>> rows,
+        string destinationPath, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(document);
+        ArgumentNullException.ThrowIfNull(rows);
+        return WriteAsync(document, rows, destinationPath, cancellationToken);
+    }
+
+    private static async Task WriteAsync(ViewerDocument document,
+        IReadOnlyList<System.Collections.Immutable.ImmutableArray<string>>? rows,
+        string destinationPath, CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
 
         var fullPath = Path.GetFullPath(destinationPath);
@@ -38,7 +54,14 @@ public static class ViewerDocumentExporter
                         break;
                     case ITabularPreviewDocument table:
                         var delimiter = Path.GetExtension(fullPath).Equals(".tsv", StringComparison.OrdinalIgnoreCase) ? '\t' : ',';
-                        await ExportTableAsync(table, writer, delimiter, cancellationToken).ConfigureAwait(false);
+                        if (rows is null)
+                            await ExportTableAsync(table, writer, delimiter, cancellationToken).ConfigureAwait(false);
+                        else
+                            foreach (var row in rows)
+                            {
+                                cancellationToken.ThrowIfCancellationRequested();
+                                await WriteRowAsync(writer, row, delimiter).ConfigureAwait(false);
+                            }
                         break;
                     case ISlidePreviewDocument slides:
                         await ExportSlidesAsync(slides, writer, cancellationToken).ConfigureAwait(false);
@@ -87,7 +110,7 @@ public static class ViewerDocumentExporter
             foreach (var row in page.Rows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                await writer.WriteLineAsync(string.Join(delimiter, row.Select(value => EscapeField(value, delimiter)))).ConfigureAwait(false);
+                await WriteRowAsync(writer, row, delimiter).ConfigureAwait(false);
             }
         }
     }
@@ -106,6 +129,9 @@ public static class ViewerDocumentExporter
             await writer.WriteLineAsync(slide.Text).ConfigureAwait(false);
         }
     }
+
+    private static Task WriteRowAsync(TextWriter writer, IEnumerable<string> row, char delimiter) =>
+        writer.WriteLineAsync(string.Join(delimiter, row.Select(value => EscapeField(value, delimiter))));
 
     private static string EscapeField(string value, char delimiter)
     {

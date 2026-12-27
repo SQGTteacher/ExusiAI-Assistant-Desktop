@@ -9,6 +9,32 @@ public sealed class DelimitedTableTests : IDisposable
     private readonly FileViewerProviderRegistry providers = new([new CsvFileViewerProvider()]);
 
     [Theory]
+    [InlineData(".csv")]
+    [InlineData(".tsv")]
+    public async Task ViewExportUsesOnlySnapshotAndCancellationPreservesDestination(string extension)
+    {
+        var path = Path.Combine(root.FullName, "all.csv");
+        var destination = Path.Combine(root.FullName, "result" + extension);
+        await File.WriteAllTextAsync(path, "hidden,42");
+        await using var source = await providers.OpenAsync(path);
+        System.Collections.Immutable.ImmutableArray<string>[] rows =
+            [["name", "grade"], ["a,b\t\"c\nd", "90"]];
+        await File.WriteAllTextAsync(destination, "original");
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            ViewerDocumentExporter.ExportViewAsync(source, rows, destination, new CancellationToken(true)));
+        Assert.Equal("original", await File.ReadAllTextAsync(destination));
+        await ViewerDocumentExporter.ExportViewAsync(source, rows, destination);
+        await using var copy = await providers.OpenAsync(destination);
+        var table = Assert.IsAssignableFrom<ITabularPreviewDocument>(copy);
+        var actual = new List<string[]>();
+        await foreach (var page in table.ReadPagesAsync())
+            actual.AddRange(page.Rows.Select(row => row.ToArray()));
+        Assert.Equal(2, actual.Count);
+        Assert.Equal(rows[0].ToArray(), actual[0]);
+        Assert.Equal(rows[1].ToArray(), actual[1]);
+    }
+
+    [Theory]
     [InlineData(".tsv", ".csv")]
     [InlineData(".CSV", ".TSV")]
     [InlineData(".TSV", ".tsv")]
