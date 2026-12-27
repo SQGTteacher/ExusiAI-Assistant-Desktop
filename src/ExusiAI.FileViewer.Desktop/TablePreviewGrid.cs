@@ -27,7 +27,7 @@ internal sealed class TablePreviewGrid : DockPanel
         EnableColumnVirtualization = true,
         HeadersVisibility = DataGridHeadersVisibility.Column,
         SelectionUnit = DataGridSelectionUnit.Cell,
-        SelectionMode = DataGridSelectionMode.Single,
+        SelectionMode = DataGridSelectionMode.Extended,
         ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader,
         BorderThickness = new Thickness(0),
         Background = Brushes.Transparent
@@ -46,6 +46,13 @@ internal sealed class TablePreviewGrid : DockPanel
     private readonly TextBlock range = new() { Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
     private readonly StackPanel pager = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(12, 0, 0, 0) };
     private readonly Style textStyle = new(typeof(TextBlock));
+    private const int StatisticsLimit = 4096;
+    private readonly TextBlock statistics = new()
+    {
+        Margin = new Thickness(10, 0, 10, 6),
+        TextWrapping = TextWrapping.Wrap,
+        ToolTip = "拖动或按 Shift 连选，按 Ctrl 追加。仅统计普通十进制数（小数点为 .，最多 28 位数字），忽略行号、空白、百分比和其他文本。"
+    };
     private int firstColumn = 1;
     private int width;
 
@@ -60,6 +67,9 @@ internal sealed class TablePreviewGrid : DockPanel
         bar.Children.Add(address);
         bar.Children.Add(value);
         SetDock(bar, Dock.Bottom);
+        statistics.SetResourceReference(TextBlock.ForegroundProperty, "TextSecondaryBrush");
+        SetDock(statistics, Dock.Bottom);
+        Children.Add(statistics);
         Children.Add(bar);
         Children.Add(grid);
         previous.Click += (_, _) => ChangeGroup(firstColumn - GroupSize);
@@ -93,6 +103,7 @@ internal sealed class TablePreviewGrid : DockPanel
         });
         grid.FrozenColumnCount = 1;
         grid.CurrentCellChanged += (_, _) => UpdateValue();
+        grid.SelectedCellsChanged += (_, _) => UpdateStatistics();
         Clear();
     }
 
@@ -106,6 +117,7 @@ internal sealed class TablePreviewGrid : DockPanel
     }
 
     public int RowCount => rows.Count;
+    internal string StatisticsText => statistics.Text;
     public string SelectedAddress => address.Text;
     public string SelectedValue => value.Text;
     public int VisibleColumnCount => grid.Columns.Count - 1;
@@ -166,6 +178,7 @@ internal sealed class TablePreviewGrid : DockPanel
         if (grid.CurrentCell.IsValid) grid.CurrentCell = default;
         while (grid.Columns.Count > 1) grid.Columns.RemoveAt(grid.Columns.Count - 1);
         firstColumn = start;
+        UpdateStatistics();
         ExtendColumns();
         address.Text = "单元格";
         value.Clear();
@@ -190,6 +203,45 @@ internal sealed class TablePreviewGrid : DockPanel
         previous.IsEnabled = firstColumn > 1;
         next.IsEnabled = end < width;
         range.Text = end == 0 ? "" : $"{TableCellAddress.ColumnName(firstColumn)} – {TableCellAddress.ColumnName(end)}";
+    }
+
+    private IEnumerable<string> SelectedValues()
+    {
+        foreach (var cell in grid.SelectedCells)
+        {
+            // Column zero is frozen row numbering. No visual containers are needed.
+            if (cell.Item is not GridRow row || cell.Column is not { } column) continue;
+            var index = grid.Columns.IndexOf(column);
+            if (index > 0) yield return row[firstColumn + index - 2];
+        }
+    }
+
+    private void UpdateStatistics()
+    {
+        if (grid.SelectedCells.Count > StatisticsLimit)
+        {
+            statistics.Text = $"选区超过 {StatisticsLimit} 格（含行号），请缩小选区后统计";
+            return;
+        }
+
+        var stats = TableSelectionStatistics.Calculate(SelectedValues());
+        if (stats.Count == 0)
+        {
+            statistics.Text = "拖动选择单元格查看统计 · Ctrl 追加选择";
+            return;
+        }
+
+        var label = $"已选 {stats.Count} 格   数值 {stats.NumericCount}";
+        if (stats.NumericCount == 0)
+        {
+            statistics.Text = label;
+            return;
+        }
+
+        var totals = stats.Sum is null
+            ? "合计与平均值超出范围"
+            : $"合计 {stats.Sum:G29}   平均 {stats.Average:G12}";
+        statistics.Text = $"{label}   {totals}   最小 {stats.Minimum:G29}   最大 {stats.Maximum:G29}";
     }
 
     private void UpdateValue()
