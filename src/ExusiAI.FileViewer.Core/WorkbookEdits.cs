@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -6,7 +7,7 @@ using System.Xml.Linq;
 
 namespace ExusiAI.FileViewer.Core;
 
-public sealed class WorkbookEdits
+public sealed partial class WorkbookEdits
 {
     // SpreadsheetML escapes are distinct from XML entities. Decode once only:
     // _x005F_x0041_ represents the literal string _x0041_, not the letter A.
@@ -17,19 +18,20 @@ public sealed class WorkbookEdits
     private static string EncodeText(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, "_(?=x[0-9a-fA-F]{4}_)", "_x005F_");
 
-    public sealed record Cell(string Address, string Value, bool Numeric, string Locked);
+    public sealed record Cell(string Address, string Value, bool Numeric, string Locked, Appearance? Style = null);
     private static readonly XNamespace Ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private readonly byte[] source;
     private readonly Dictionary<string, XDocument> parts = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> paths = new();
     private readonly Dictionary<(string, string), Cell> originals = new();
-    private readonly Dictionary<(string, string), Cell> changes = new();
+    private ImmutableDictionary<(string, string), Cell> changes = ImmutableDictionary<(string, string), Cell>.Empty;
     private readonly Dictionary<string, List<Cell>> sheets = new();
     public IEnumerable<string> Names => sheets.Keys;
     public int Count => changes.Count;
     public string FilePath { get; }
     public IEnumerable<Cell> Cells(string sheet) =>
-        sheets[sheet].Select(c => changes.GetValueOrDefault((sheet, c.Address), c));
+        sheets[sheet].Select(c => Get(sheet, c.Address)).Concat(changes.Where(p =>
+            p.Key.Item1 == sheet && !originals.ContainsKey(p.Key)).Select(p => p.Value));
 
     public WorkbookEdits(string path, CancellationToken token = default)
     {
@@ -66,6 +68,11 @@ public sealed class WorkbookEdits
         var strings = zip.GetEntry("xl/sharedStrings.xml") == null ? Array.Empty<XElement>() :
             Read("xl/sharedStrings.xml").Root!.Elements(Ns + "si").ToArray();
         var shared = strings.Select(Text).ToArray();
+        if (zip.GetEntry("xl/styles.xml") != null)
+        {
+            try { Read("xl/styles.xml"); }
+            catch (XmlException) { /* A malformed style part must never be rewritten. */ }
+        }
         foreach (var sheet in book.Descendants(Ns + "sheet"))
         {
             var name = (string)sheet.Attribute("name")!;
@@ -81,6 +88,29 @@ public sealed class WorkbookEdits
             var guard = xml.Root!.Element(Ns + "sheetProtection") != null ? "工作表保护" :
                 xml.Descendants(Ns + "f").Any(f => f.Attribute("ref") != null) ? "含区域公式" :
                 xml.Descendants(Ns + "tableParts").Any() ? "含结构化表" : "";
+            guards[name] = guard;
+            var columnStyles = new int[16385];
+            foreach (var col in xml.Root.Elements(Ns + "cols").Elements(Ns + "col"))
+            {
+                if ((int?)col.Attribute("style") is not int style) continue;
+                var min = (int)col.Attribute("min")!;
+                var max = (int)col.Attribute("max")!;
+                if (min < 1 || max > 16384 || max < min) throw new InvalidDataException("列样式范围无效。");
+                Array.Fill(columnStyles, style, min, max - min + 1);
+            }
+            inheritedColumns[name] = columnStyles;
+            long inferred = 0;
+            foreach (var row in xml.Root.Element(Ns + "sheetData")!.Elements(Ns + "row"))
+            {
+                inferred = (long?)row.Attribute("r") ?? inferred + 1;
+                if ((int?)row.Attribute("s") is int style && (bool?)row.Attribute("customFormat") != false)
+                    inheritedRows[(name, inferred)] = style;
+            }
+            merged[name] = xml.Descendants(Ns + "mergeCell").Select(m =>
+            {
+                var range = ((string)m.Attribute("ref")!).Split(':');
+                return (Parse(range[0]), Parse(range[^1]));
+            }).ToArray();
             foreach (var node in xml.Root.Element(Ns + "sheetData")!.Elements(Ns + "row").Elements(Ns + "c"))
             {
                 token.ThrowIfCancellationRequested();
@@ -99,6 +129,7 @@ public sealed class WorkbookEdits
                 if (rich != null) value = type == "s" ? shared[int.Parse(value, CultureInfo.InvariantCulture)] : Text(rich);
                 if (formula != null) value = "=" + formula.Value;
                 var cell = new Cell(address, value, type == "n" && value.Length > 0, reason);
+                if ((int?)node.Attribute("s") is int explicitId) styleIds[key] = explicitId;
                 originals.Add(key, cell);
                 rows.Add(cell);
             }
@@ -108,8 +139,7 @@ public sealed class WorkbookEdits
 
     public void Set(string sheet, string address, string value, bool numeric)
     {
-        var key = (sheet, address);
-        var original = originals[key];
+        var original = Get(sheet, address);
         if (original.Locked.Length > 0) throw new InvalidOperationException(original.Locked);
         if (value.Length > 32767) throw new InvalidDataException("单元格超过 32767 字符。");
         XmlConvert.VerifyXmlChars(value);
@@ -117,8 +147,7 @@ public sealed class WorkbookEdits
         if (numeric && (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) ||
             !double.IsFinite(n) || value.Contains('\0'))) throw new InvalidDataException("请输入有效数字。");
         var edit = original with { Value = value, Numeric = numeric };
-        if (edit == original) changes.Remove(key);
-        else changes[key] = edit;
+        Apply(sheet, new[] { edit });
     }
 
     public void Save(string? copy = null)
@@ -139,16 +168,37 @@ public sealed class WorkbookEdits
                     using var writer = XmlWriter.Create(stream, new XmlWriterSettings { NewLineHandling = NewLineHandling.Entitize });
                     doc.Save(writer);
                 }
+                var styles = changes.Values.Any(c => c.Style != null)
+                    ? new XDocument(parts["xl/styles.xml"]) : null;
+                var cache = new Dictionary<(int, Appearance), int>();
                 foreach (var group in changes.GroupBy(p => p.Key.Item1))
                 {
                     var path = paths[group.Key];
                     var doc = new XDocument(parts[path]);
                     var map = doc.Root!.Element(Ns + "sheetData")!.Elements(Ns + "row").Elements(Ns + "c")
                         .ToDictionary(x => (string)x.Attribute("r")!);
+                    InsertMissing(doc, map, group.Select(p => p.Value.Address));
                     foreach (var pair in group)
                     {
                         var cell = pair.Value;
                         var node = map[cell.Address];
+                        if (cell.Style is { } patch)
+                        {
+                            var key = (EffectiveStyle(group.Key, cell.Address), patch);
+                            if (!cache.TryGetValue(key, out var index))
+                                cache[key] = index = AddStyle(styles!.Root!, key.Item1, patch);
+                            node.SetAttributeValue("s", index);
+                        }
+                        var old = originals.GetValueOrDefault(pair.Key);
+                        if (old == null ? cell.Value.Length == 0 : old.Value == cell.Value && old.Numeric == cell.Numeric)
+                            continue;
+                        if (cell.Value.Length == 0)
+                        {
+                            node.Elements(Ns + "v").Remove();
+                            node.Elements(Ns + "is").Remove();
+                            node.Attribute("t")?.Remove();
+                            continue;
+                        }
                         node.Elements(Ns + "v").Remove();
                         node.Elements(Ns + "is").Remove();
                         node.SetAttributeValue("t", cell.Numeric ? "n" : "inlineStr");
@@ -158,6 +208,7 @@ public sealed class WorkbookEdits
                     }
                     Write(path, doc);
                 }
+                if (styles != null) Write("xl/styles.xml", styles);
                 var book = new XDocument(parts["xl/workbook.xml"]);
                 var calc = book.Root!.Element(Ns + "calcPr");
                 if (calc == null)
