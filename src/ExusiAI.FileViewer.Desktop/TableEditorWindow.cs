@@ -52,7 +52,7 @@ internal sealed partial class TableEditorWindow : Window
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         var body = new DockPanel();
         Content = body;
-        var bar = new WrapPanel { Margin = new Thickness(6) };
+        var bar = new WrapPanel { Name = "TableEditTools", Margin = new Thickness(6) };
         DockPanel.SetDock(bar, Dock.Top);
         DockPanel.SetDock(status, Dock.Bottom);
         body.Children.Add(bar);

@@ -9,7 +9,7 @@ internal sealed partial class TableEditorWindow
 {
     private readonly TextBox find = new() { Width = 155, MaxLength = 512, ToolTip = "查找文字，忽略大小写" };
     private readonly TextBox replace = new() { Width = 155, MaxLength = 4096, ToolTip = "替换为，留空即删除" };
-    private readonly WrapPanel findBar = new() { Visibility = Visibility.Collapsed, Margin = new Thickness(9, 3, 9, 6) };
+    private readonly WrapPanel findBar = new() { Name = "TableFindTools", Visibility = Visibility.Collapsed, Margin = new Thickness(9, 3, 9, 6) };
 
     private bool FinishEdit() => !busy && grid.CommitEdit(DataGridEditingUnit.Cell, true)
         && grid.CommitEdit(DataGridEditingUnit.Row, true);

@@ -10,7 +10,7 @@ using LibVLCSharp.Shared;
 
 namespace ExusiAI.FileViewer.Desktop;
 
-// Explicit diagnostic mode: exercises the installed program without opening a window.
+// Explicit diagnostic mode: exercises the installed program without displaying a visible window.
 internal static class ViewerPackageProbe
 {
     public static async Task RunAsync(string fixtures, string report)
@@ -72,18 +72,26 @@ internal static class ViewerPackageProbe
                 await gradePage.RunTableActionAsync(false);
                 Require(gradePage.HasFullTable(605), "Whole-table load missed later CSV pages.");
                 var session = await TableEditSession.OpenAsync(grades);
-                var editor = new TableEditorWindow(session);
+                var editor = new TableEditorWindow(session) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 try
                 {
+                    editor.Show();
+                    editor.UpdateLayout();
                     var panel = (DockPanel)editor.Content;
-                    var tools = panel.Children.OfType<WrapPanel>().Single();
+                    var tools = panel.Children.OfType<WrapPanel>().Single(p => p.Name == "TableEditTools");
+                    var search = panel.Children.OfType<WrapPanel>().Single(p => p.Name == "TableFindTools");
                     void Click(string label) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, label))
                         .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     var grid = panel.Children.OfType<DataGrid>().Single();
-                    var size = new System.Windows.Size(920, 500);
-                    panel.Measure(size);
-                    panel.Arrange(new System.Windows.Rect(size));
-                    panel.UpdateLayout();
+                    Require(search.Visibility == System.Windows.Visibility.Collapsed,
+                        "Find bar should start hidden.");
+                    Click("查找替换");
+                    Require(search.Visibility == System.Windows.Visibility.Visible,
+                        "Find command did not reveal its toolbar.");
+                    search.Children.OfType<Button>().Single(b => Equals(b.Content, "关闭"))
+                        .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    Require(search.Visibility == System.Windows.Visibility.Collapsed, "Find bar did not close.");
+                    editor.UpdateLayout();
                     Require(grid.BeginEdit(), "Cannot start an inline edit.");
                     var input = grid.Columns[1].GetCellContent(grid.Items[0]) as TextBox
                         ?? throw new InvalidOperationException("Inline editor was not a text box.");
@@ -109,6 +117,9 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
+                    var tableGrid = ((DockPanel)editor.Content).Children.OfType<DataGrid>().Single();
+                    tableGrid.CancelEdit(DataGridEditingUnit.Cell);
+                    tableGrid.CancelEdit(DataGridEditingUnit.Row);
                     while (session.CanUndo) session.Undo();
                     editor.Close();
                 }
