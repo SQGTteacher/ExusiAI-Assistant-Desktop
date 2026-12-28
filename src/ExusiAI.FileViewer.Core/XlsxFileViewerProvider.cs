@@ -295,7 +295,7 @@ internal static class XlsxPackageReader
                 current.Append(text);
             }
 
-            values.Add(current.ToString());
+            values.Add(WorkbookEdits.DecodeText(current.ToString()));
         }
 
         return values.ToImmutable();
@@ -397,7 +397,7 @@ internal static class XlsxPackageReader
                 value = sharedStrings[index];
                 break;
             case "inlineStr":
-                value = inlineText?.ToString() ?? string.Empty;
+                value = WorkbookEdits.DecodeText(inlineText?.ToString() ?? string.Empty);
                 break;
             case "b":
                 value = rawValue == "1" ? "TRUE" : rawValue == "0" ? "FALSE" : rawValue ?? string.Empty;

@@ -3009,10 +3009,10 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         cancelButton.IsEnabled = true;
         UpdateDocumentCommandState();
         status.Text = "正在按原始顺序读取完整表格…";
+        var source = document;
         string? reopen = null;
         try
         {
-            var source = document;
             if (source is IWorkbookPreviewDocument workbook)
             {
                 var sheet = workbook.WorksheetNames[workbook.ActiveWorksheetIndex];

@@ -8,6 +8,15 @@ namespace ExusiAI.FileViewer.Core;
 
 public sealed class WorkbookEdits
 {
+    // SpreadsheetML escapes are distinct from XML entities. Decode once only:
+    // _x005F_x0041_ represents the literal string _x0041_, not the letter A.
+    internal static string DecodeText(string text) => !text.Contains("_x", StringComparison.Ordinal) ? text :
+        System.Text.RegularExpressions.Regex.Replace(text, "_x([0-9a-fA-F]{4})_",
+            m => ((char)Convert.ToInt32(m.Groups[1].Value, 16)).ToString());
+
+    private static string EncodeText(string text) =>
+        System.Text.RegularExpressions.Regex.Replace(text, "_(?=x[0-9a-fA-F]{4}_)", "_x005F_");
+
     public sealed record Cell(string Address, string Value, bool Numeric, string Locked);
     private static readonly XNamespace Ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
     private readonly byte[] source;
@@ -52,8 +61,8 @@ public sealed class WorkbookEdits
         if (book.Root?.Element(Ns + "workbookProtection")?.HasAttributes == true)
             throw new InvalidDataException("受保护工作簿仅可预览。");
         var rels = Read("xl/_rels/workbook.xml.rels").Root!.Elements().ToDictionary(x => (string)x.Attribute("Id")!);
-        static string Text(XElement item) => string.Concat(item.Descendants(Ns + "t")
-            .Where(t => t.Parent?.Name != Ns + "rPh").Select(t => t.Value));
+        static string Text(XElement item) => DecodeText(string.Concat(item.Descendants(Ns + "t")
+            .Where(t => t.Parent?.Name != Ns + "rPh").Select(t => t.Value)));
         var strings = zip.GetEntry("xl/sharedStrings.xml") == null ? Array.Empty<XElement>() :
             Read("xl/sharedStrings.xml").Root!.Elements(Ns + "si").ToArray();
         var shared = strings.Select(Text).ToArray();
@@ -145,7 +154,7 @@ public sealed class WorkbookEdits
                         node.SetAttributeValue("t", cell.Numeric ? "n" : "inlineStr");
                         node.AddFirst(cell.Numeric ? new XElement(Ns + "v", cell.Value.Trim()) :
                             new XElement(Ns + "is", new XElement(Ns + "t",
-                                new XAttribute(XNamespace.Xml + "space", "preserve"), cell.Value)));
+                                new XAttribute(XNamespace.Xml + "space", "preserve"), EncodeText(cell.Value))));
                     }
                     Write(path, doc);
                 }

@@ -131,13 +131,15 @@ internal static class ViewerPackageProbe
             var workbook = await ExtractAsync(fixtures, directory, "schedule.xlsx");
             var editedPath = Path.Combine(directory, "edited.xlsx");
             var edits = new WorkbookEdits(workbook);
-            edits.Set("说明", "A1", "新的标题", false);
+            edits.Set("说明", "A1", "新的标题 _x0041_", false);
             edits.Set("课表", "C2", "0.875", true);
             edits.Save(editedPath);
             var reopened = new WorkbookEdits(editedPath);
-            Require(reopened.Cells("说明").Single().Value == "新的标题", "Workbook text edit lost.");
+            Require(reopened.Cells("说明").Single().Value == "新的标题 _x0041_", "Workbook text edit lost.");
             await using (var editedBook = await new XlsxFileViewerProvider().OpenAsync(editedPath, ViewerOpenOptions.Default, CancellationToken.None))
             {
+                Require((await ViewerSearchService.SearchAsync(editedBook, "_x0041_")).Length == 1,
+                    "Literal SpreadsheetML escape did not survive preview.");
                 ((IWorkbookPreviewDocument)editedBook).SelectWorksheet(1);
                 Require((await ViewerSearchService.SearchAsync(editedBook, "87.5%")).Length == 1, "Edited percentage lost its style.");
             }
