@@ -7,7 +7,7 @@ namespace ExusiAI.FileViewer.Core.Tests;
 public sealed class WorkbookEditsTests
 {
     [Fact]
-    public void FormulaAndProtectionSurviveSaveAndConflict()
+    public async Task FormulaAndProtectionSurviveSaveAndConflict()
     {
         var root = Directory.CreateTempSubdirectory();
         try
@@ -32,17 +32,29 @@ public sealed class WorkbookEditsTests
             var stale = new WorkbookEdits(path);
             Assert.Throws<InvalidOperationException>(() => book.Set("A", "B1", "45", true));
             Assert.Throws<InvalidOperationException>(() => book.Set("B", "A1", "45", true));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => book.PasteAsync("A", "A1", "1\t2"));
+            Assert.Equal(0, book.Count);
+            Assert.Throws<InvalidOperationException>(() => book.Set("B", "X99", "no", false));
+            await book.PasteAsync("A", "C3", "001\t2\n3\t4");
+            Assert.False(book.Get("A", "C3").Numeric);
+            Assert.True(book.Get("A", "D4").Numeric);
+            book.Undo();
+            Assert.Equal(0, book.Count);
+            book.Redo();
+            Assert.Equal("4", book.Get("A", "D4").Value);
             book.Set("A", "A1", "=literal _x0041_ _x005F_", false);
             book.Save();
             stale.Set("A", "A1", "55", true);
             Assert.Throws<IOException>(() => stale.Save());
             var copy = new WorkbookEdits(path);
             Assert.Equal("=literal _x0041_ _x005F_", copy.Cells("A").First().Value);
+            Assert.Equal("001", copy.Get("A", "C3").Value);
+            Assert.Equal("4", copy.Get("A", "D4").Value);
             using var archive = ZipFile.OpenRead(path);
             using var stream = archive.GetEntry("xl/a.xml")!.Open();
             var xml = XDocument.Load(stream);
             Assert.Equal("3", (string?)xml.Descendants(ns + "c").First().Attribute("s"));
-            Assert.Equal("=literal _x005F_x0041_ _x005F_x005F_", xml.Descendants(ns + "t").Single().Value);
+            Assert.Equal("=literal _x005F_x0041_ _x005F_x005F_", xml.Descendants(ns + "t").First().Value);
             Assert.Equal("A1+1", xml.Descendants(ns + "f").Single().Value);
             using var styles = new StreamReader(archive.GetEntry("xl/styles.xml")!.Open());
             Assert.Equal("unchanged", styles.ReadToEnd());
