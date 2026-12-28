@@ -451,7 +451,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         saveAsButton.Click += async (_, _) => await SaveAsCurrentDocumentAsync();
         editButton.Click += async (_, _) =>
         {
-            if (document is StreamingCsvDocument) await EditSourceTableAsync();
+            if (document is StreamingCsvDocument or IWorkbookPreviewDocument) await EditSourceTableAsync();
             else ToggleTextEditing();
         };
         undoButton.Click += (_, _) => ApplicationCommands.Undo.Execute(null, textPreview);
@@ -2763,7 +2763,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private void UpdateDocumentCommandState()
     {
         var hasDocument = document is not null;
-        if (document is StreamingCsvDocument) editButton.IsEnabled = operationCancellation is null;
+        if (document is StreamingCsvDocument or IWorkbookPreviewDocument) editButton.IsEnabled = operationCancellation is null;
         reloadButton.IsEnabled = hasDocument && operationCancellation is null;
         documentInfoButton.IsEnabled = hasDocument;
         openFolderButton.IsEnabled = hasDocument;
@@ -3002,23 +3002,38 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
     private async Task EditSourceTableAsync()
     {
-        if (document is not StreamingCsvDocument source || loadCancellation is null ||
+        if (document is not (StreamingCsvDocument or IWorkbookPreviewDocument) || loadCancellation is null ||
             operationCancellation is not null || shuttingDown) return;
         using var operation = CancellationTokenSource.CreateLinkedTokenSource(loadCancellation.Token);
         operationCancellation = operation;
         cancelButton.IsEnabled = true;
         UpdateDocumentCommandState();
         status.Text = "正在按原始顺序读取完整表格…";
+        var source = document;
         string? reopen = null;
         try
         {
-            var model = await Task.Run(() => TableEditSession.OpenAsync(source.Info.FilePath, operation.Token));
-            if (operation.IsCancellationRequested || shuttingDown || document != source) return;
-            cancelButton.IsEnabled = false;
-            var editor = new TableEditorWindow(model) { Owner = Window.GetWindow(this) };
-            editor.ShowDialog();
-            if (editor.WroteFile) reopen = model.FilePath;
-            else status.Text = "已返回表格预览。";
+            if (source is IWorkbookPreviewDocument workbook)
+            {
+                var sheet = workbook.WorksheetNames[workbook.ActiveWorksheetIndex];
+                var edits = await Task.Run(() => new WorkbookEdits(source.Info.FilePath, operation.Token));
+                if (operation.IsCancellationRequested || shuttingDown || document != source) return;
+                cancelButton.IsEnabled = false;
+                var window = new WorkbookEditorWindow(edits, sheet) { Owner = Window.GetWindow(this) };
+                window.ShowDialog();
+                reopen = window.SavedPath;
+                status.Text = "已返回工作簿预览。";
+            }
+            else
+            {
+                var model = await Task.Run(() => TableEditSession.OpenAsync(source.Info.FilePath, operation.Token));
+                if (operation.IsCancellationRequested || shuttingDown || document != source) return;
+                cancelButton.IsEnabled = false;
+                var editor = new TableEditorWindow(model) { Owner = Window.GetWindow(this) };
+                editor.ShowDialog();
+                if (editor.WroteFile) reopen = model.FilePath;
+                else status.Text = "已返回表格预览。";
+            }
         }
         catch (OperationCanceledException) { status.Text = "已取消读取。"; }
         catch (Exception ex) when (ex is not OutOfMemoryException)
@@ -3098,7 +3113,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             ? isDirty ? "已修改" : editing ? "编辑中" : markdownPreviewMode || pagePreviewMode ? "预览" : "可编辑"
             : "只读";
 
-        if (document is StreamingCsvDocument)
+        if (document is StreamingCsvDocument or IWorkbookPreviewDocument)
         {
             editButton.Visibility = Visibility.Visible;
             editButton.IsEnabled = operationCancellation is null;
