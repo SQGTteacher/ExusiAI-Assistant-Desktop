@@ -85,6 +85,14 @@ internal sealed partial class TableEditorWindow : Window
         Add("向右等差", () => Fill(true, true));
         Add("查找替换", ShowFind);
         BuildFindBar(body);
+        grid.PreparingCellForEdit += (_, e) =>
+        {
+            if (e.EditingElement is TextBox input)
+            {
+                input.AcceptsReturn = true;
+                input.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            }
+        };
         grid.CellEditEnding += EndCell;
         PreviewKeyDown += EditorKey;
         Closing += (_, e) =>

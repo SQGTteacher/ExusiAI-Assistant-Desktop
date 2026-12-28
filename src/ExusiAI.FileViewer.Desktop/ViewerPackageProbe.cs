@@ -95,12 +95,15 @@ internal static class ViewerPackageProbe
                     Require(grid.BeginEdit(), "Cannot start an inline edit.");
                     var input = grid.Columns[1].GetCellContent(grid.Items[0]) as TextBox
                         ?? throw new InvalidOperationException("Inline editor was not a text box.");
-                    input.Text = "edited";
+                    Require(input.AcceptsReturn, "Inline text editor must accept multiline clipboard fields.");
+                    input.Text = "edited\r\nsecond";
                     Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
-                        grid.CommitEdit(DataGridEditingUnit.Row, true) && session.Rows[0][0] == "edited",
+                        grid.CommitEdit(DataGridEditingUnit.Row, true) && session.Rows[0][0] == "edited\r\nsecond",
                         "Inline edit did not reach the source session.");
                     Click("撤销");
                     grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[1], grid.Columns[1]));
+                    grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[0], grid.Columns[0]));
+                    Require(editor.Selection(2).Length == 2, "Row numbering consumed the data selection budget.");
                     Click("清空选区");
                     Require(session.Rows[0][0] == "" && session.Rows[1][0] == "" &&
                         session.Rows[2][0] == "student", "Selection clear affected the wrong range.");

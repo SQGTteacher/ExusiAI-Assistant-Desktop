@@ -122,17 +122,15 @@ internal sealed partial class TableEditorWindow
         e.Handled = true;
     }
 
-    private (int Row, int Column)[] Selection()
+    internal (int Row, int Column)[] Selection(int limit = 500_000)
     {
-        if (grid.SelectedCells.Count > 500_000)
-        {
-            status.Text = "一次最多操作 50 万格，请缩小选区。";
-            return [];
-        }
         var indices = grid.Columns.Select((field, index) => (field, index))
             .ToDictionary(pair => pair.field, pair => pair.index - 1);
-        return grid.SelectedCells.Where(c => c.Item is Line && indices[c.Column] >= 0)
-            .Select(c => (((Line)c.Item).Number - 1, indices[c.Column])).ToArray();
+        var cells = grid.SelectedCells.Where(c => c.Item is Line && indices[c.Column] >= 0)
+            .Take(limit + 1).Select(c => (((Line)c.Item).Number - 1, indices[c.Column])).ToArray();
+        if (cells.Length <= limit) return cells;
+        status.Text = $"一次最多操作 {limit:N0} 个数据格，请缩小选区。";
+        return [];
     }
 
     private void ClearSelection()
