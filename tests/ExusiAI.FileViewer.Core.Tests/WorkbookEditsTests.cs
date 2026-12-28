@@ -6,6 +6,56 @@ namespace ExusiAI.FileViewer.Core.Tests;
 
 public sealed class WorkbookEditsTests
 {
+    [Theory]
+    [InlineData("-00123", false)]
+    [InlineData("+00123", false)]
+    [InlineData("-0.25", true)]
+    [InlineData("+12", true)]
+    public void SignedIdentifiersKeepPadding(string value, bool numeric) =>
+        Assert.Equal(numeric, WorkbookEdits.IsNumber(value));
+
+    [Fact]
+    public async Task InheritedStylesAndSignedCodesSurviveFormatting()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "styles.xlsx");
+            const string ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Add(string name, string xml)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(xml);
+                }
+                Add("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='urn:rel'><sheets><sheet name='A' r:id='a'/></sheets></workbook>");
+                Add("xl/_rels/workbook.xml.rels", "<Relationships><R Id='a' Type='t/worksheet' Target='a.xml'/></Relationships>");
+                Add("xl/a.xml", $"<worksheet xmlns='{ns}'><cols><col min='1' max='2' style='1'/></cols><sheetData><row r='1'><c r='A1'><v>0.25</v></c></row><row r='2' s='2' customFormat='1'><c r='A2' s='0'/></row></sheetData></worksheet>");
+                Add("xl/styles.xml", $"<styleSheet xmlns='{ns}'><fonts count='1'><font/></fonts><cellXfs count='3'><xf numFmtId='0'/><xf numFmtId='9'/><xf numFmtId='14'/></cellXfs></styleSheet>");
+            }
+            var book = new WorkbookEdits(path);
+            await book.PasteAsync("A", "C1", "-00123\t+00123");
+            book.Format("A", ["A1", "B1", "A2", "B2"], new(Bold: true));
+            book.Save();
+            var copy = new WorkbookEdits(path);
+            Assert.False(copy.Get("A", "C1").Numeric);
+            Assert.Equal("+00123", copy.Get("A", "D1").Value);
+            using var zipRead = ZipFile.OpenRead(path);
+            using var styles = zipRead.GetEntry("xl/styles.xml")!.Open();
+            XNamespace n = ns;
+            var formats = XDocument.Load(styles).Descendants(n + "xf").ToArray();
+            using var sheet = zipRead.GetEntry("xl/a.xml")!.Open();
+            var cells = XDocument.Load(sheet).Descendants(n + "c").ToDictionary(c => (string)c.Attribute("r")!);
+            int Format(string id) => (int)formats[(int)cells[id].Attribute("s")!].Attribute("numFmtId")!;
+            Assert.Equal(9, Format("A1"));
+            Assert.Equal(9, Format("B1"));
+            Assert.Equal(0, Format("A2"));
+            Assert.Equal(14, Format("B2"));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Fact]
     public async Task FormulaAndProtectionSurviveSaveAndConflict()
     {

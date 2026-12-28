@@ -10,6 +10,15 @@ public sealed partial class WorkbookEdits
     public sealed record Appearance(bool? Bold = null, int? Size = null, string? Ink = null, string? Fill = null);
     private readonly Dictionary<string, string> guards = new();
     private readonly Dictionary<string, (TableCellAddress Start, TableCellAddress End)[]> merged = new();
+    private readonly Dictionary<string, int[]> inheritedColumns = new();
+    private readonly Dictionary<(string, long), int> inheritedRows = new();
+    private int EffectiveStyle(string sheet, string address)
+    {
+        if (styleIds.TryGetValue((sheet, address), out var id)) return id;
+        var pos = Parse(address);
+        return inheritedRows.TryGetValue((sheet, pos.Row), out id) ? id : inheritedColumns[sheet][pos.Column];
+    }
+
     private readonly Dictionary<(string, string), int> styleIds = new();
     private readonly List<ImmutableDictionary<(string, string), Cell>> undo = new();
     private readonly Stack<ImmutableDictionary<(string, string), Cell>> redo = new();
@@ -71,9 +80,15 @@ public sealed partial class WorkbookEdits
     }
 
     public static bool IsNumber(string value) => value.Length <= 16 && value.Count(char.IsAsciiDigit) <= 15 &&
-        !(value.Length > 1 && value[0] == '0' && char.IsAsciiDigit(value[1])) &&
+        !ZeroPadded(value.AsSpan()) &&
         decimal.TryParse(value, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
             CultureInfo.InvariantCulture, out _);
+
+    private static bool ZeroPadded(ReadOnlySpan<char> text)
+    {
+        if (!text.IsEmpty && text[0] is '+' or '-') text = text[1..];
+        return text.Length > 1 && text[0] == '0' && char.IsAsciiDigit(text[1]);
+    }
 
     public async Task PasteAsync(string sheet, string address, string text)
     {
@@ -114,7 +129,7 @@ public sealed partial class WorkbookEdits
     {
         var patch = Get(sheet, address).Style;
         var root = parts.GetValueOrDefault("xl/styles.xml")?.Root;
-        var xf = root?.Element(Ns + "cellXfs")?.Elements(Ns + "xf").ElementAtOrDefault(styleIds.GetValueOrDefault((sheet, address)));
+        var xf = root?.Element(Ns + "cellXfs")?.Elements(Ns + "xf").ElementAtOrDefault(EffectiveStyle(sheet, address));
         var font = root?.Element(Ns + "fonts")?.Elements(Ns + "font").ElementAtOrDefault((int?)xf?.Attribute("fontId") ?? 0);
         var fill = root?.Element(Ns + "fills")?.Elements(Ns + "fill").ElementAtOrDefault((int?)xf?.Attribute("fillId") ?? 0);
         var bold = font?.Element(Ns + "b");

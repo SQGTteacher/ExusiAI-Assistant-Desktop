@@ -89,6 +89,23 @@ public sealed partial class WorkbookEdits
                 xml.Descendants(Ns + "f").Any(f => f.Attribute("ref") != null) ? "含区域公式" :
                 xml.Descendants(Ns + "tableParts").Any() ? "含结构化表" : "";
             guards[name] = guard;
+            var columnStyles = new int[16385];
+            foreach (var col in xml.Root.Elements(Ns + "cols").Elements(Ns + "col"))
+            {
+                if ((int?)col.Attribute("style") is not int style) continue;
+                var min = (int)col.Attribute("min")!;
+                var max = (int)col.Attribute("max")!;
+                if (min < 1 || max > 16384 || max < min) throw new InvalidDataException("列样式范围无效。");
+                Array.Fill(columnStyles, style, min, max - min + 1);
+            }
+            inheritedColumns[name] = columnStyles;
+            long inferred = 0;
+            foreach (var row in xml.Root.Element(Ns + "sheetData")!.Elements(Ns + "row"))
+            {
+                inferred = (long?)row.Attribute("r") ?? inferred + 1;
+                if ((int?)row.Attribute("s") is int style && (bool?)row.Attribute("customFormat") != false)
+                    inheritedRows[(name, inferred)] = style;
+            }
             merged[name] = xml.Descendants(Ns + "mergeCell").Select(m =>
             {
                 var range = ((string)m.Attribute("ref")!).Split(':');
@@ -112,7 +129,7 @@ public sealed partial class WorkbookEdits
                 if (rich != null) value = type == "s" ? shared[int.Parse(value, CultureInfo.InvariantCulture)] : Text(rich);
                 if (formula != null) value = "=" + formula.Value;
                 var cell = new Cell(address, value, type == "n" && value.Length > 0, reason);
-                styleIds[key] = (int?)node.Attribute("s") ?? 0;
+                if ((int?)node.Attribute("s") is int explicitId) styleIds[key] = explicitId;
                 originals.Add(key, cell);
                 rows.Add(cell);
             }
@@ -167,7 +184,7 @@ public sealed partial class WorkbookEdits
                         var node = map[cell.Address];
                         if (cell.Style is { } patch)
                         {
-                            var key = ((int?)node.Attribute("s") ?? 0, patch);
+                            var key = (EffectiveStyle(group.Key, cell.Address), patch);
                             if (!cache.TryGetValue(key, out var index))
                                 cache[key] = index = AddStyle(styles!.Root!, key.Item1, patch);
                             node.SetAttributeValue("s", index);
