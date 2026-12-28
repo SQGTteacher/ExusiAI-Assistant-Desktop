@@ -79,6 +79,24 @@ internal static class ViewerPackageProbe
                     var tools = panel.Children.OfType<WrapPanel>().Single();
                     void Click(string label) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, label))
                         .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    var grid = panel.Children.OfType<DataGrid>().Single();
+                    var size = new System.Windows.Size(920, 500);
+                    panel.Measure(size);
+                    panel.Arrange(new System.Windows.Rect(size));
+                    panel.UpdateLayout();
+                    Require(grid.BeginEdit(), "Cannot start an inline edit.");
+                    var input = grid.Columns[1].GetCellContent(grid.Items[0]) as TextBox
+                        ?? throw new InvalidOperationException("Inline editor was not a text box.");
+                    input.Text = "edited";
+                    Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
+                        grid.CommitEdit(DataGridEditingUnit.Row, true) && session.Rows[0][0] == "edited",
+                        "Inline edit did not reach the source session.");
+                    Click("撤销");
+                    grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[1], grid.Columns[1]));
+                    Click("清空选区");
+                    Require(session.Rows[0][0] == "" && session.Rows[1][0] == "" &&
+                        session.Rows[2][0] == "student", "Selection clear affected the wrong range.");
+                    Click("撤销");
                     Click("上插行");
                     Click("右插列");
                     Require(session.Rows.Count == 606 && session.Width == 3, "Editing toolbar failed to insert.");

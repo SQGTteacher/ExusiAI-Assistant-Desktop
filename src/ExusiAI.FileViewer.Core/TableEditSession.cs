@@ -7,7 +7,7 @@ namespace ExusiAI.FileViewer.Core;
 using Row = ImmutableArray<string>;
 
 /// <summary>Edits source records, never a sorted, filtered or paged projection.</summary>
-public sealed class TableEditSession
+public sealed partial class TableEditSession
 {
     private const int MaxRows = 50_000, MaxColumns = 256, MaxCells = 500_000;
     private const int MaxCharacters = 8_000_000, MaxField = 1_048_576;
