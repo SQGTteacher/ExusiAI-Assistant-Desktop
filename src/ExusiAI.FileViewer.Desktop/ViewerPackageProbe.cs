@@ -10,7 +10,7 @@ using LibVLCSharp.Shared;
 
 namespace ExusiAI.FileViewer.Desktop;
 
-// Explicit diagnostic mode: exercises the installed program without opening a window.
+// Explicit diagnostic mode: exercises the installed program without displaying a visible window.
 internal static class ViewerPackageProbe
 {
     public static async Task RunAsync(string fixtures, string report)
@@ -72,13 +72,42 @@ internal static class ViewerPackageProbe
                 await gradePage.RunTableActionAsync(false);
                 Require(gradePage.HasFullTable(605), "Whole-table load missed later CSV pages.");
                 var session = await TableEditSession.OpenAsync(grades);
-                var editor = new TableEditorWindow(session);
+                var editor = new TableEditorWindow(session) { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 try
                 {
+                    editor.Show();
+                    editor.UpdateLayout();
                     var panel = (DockPanel)editor.Content;
-                    var tools = panel.Children.OfType<WrapPanel>().Single();
+                    var tools = panel.Children.OfType<WrapPanel>().Single(p => p.Name == "TableEditTools");
+                    var search = panel.Children.OfType<WrapPanel>().Single(p => p.Name == "TableFindTools");
                     void Click(string label) => tools.Children.OfType<Button>().Single(b => Equals(b.Content, label))
                         .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    var grid = panel.Children.OfType<DataGrid>().Single();
+                    Require(search.Visibility == System.Windows.Visibility.Collapsed,
+                        "Find bar should start hidden.");
+                    Click("查找替换");
+                    Require(search.Visibility == System.Windows.Visibility.Visible,
+                        "Find command did not reveal its toolbar.");
+                    search.Children.OfType<Button>().Single(b => Equals(b.Content, "关闭"))
+                        .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    Require(search.Visibility == System.Windows.Visibility.Collapsed, "Find bar did not close.");
+                    editor.UpdateLayout();
+                    Require(grid.BeginEdit(), "Cannot start an inline edit.");
+                    var input = grid.Columns[1].GetCellContent(grid.Items[0]) as TextBox
+                        ?? throw new InvalidOperationException("Inline editor was not a text box.");
+                    Require(input.AcceptsReturn, "Inline text editor must accept multiline clipboard fields.");
+                    input.Text = "edited\r\nsecond";
+                    Require(grid.CommitEdit(DataGridEditingUnit.Cell, true) &&
+                        grid.CommitEdit(DataGridEditingUnit.Row, true) && session.Rows[0][0] == "edited\r\nsecond",
+                        "Inline edit did not reach the source session.");
+                    Click("撤销");
+                    grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[1], grid.Columns[1]));
+                    grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[0], grid.Columns[0]));
+                    Require(editor.Selection(2).Length == 2, "Row numbering consumed the data selection budget.");
+                    Click("清空选区");
+                    Require(session.Rows[0][0] == "" && session.Rows[1][0] == "" &&
+                        session.Rows[2][0] == "student", "Selection clear affected the wrong range.");
+                    Click("撤销");
                     Click("上插行");
                     Click("右插列");
                     Require(session.Rows.Count == 606 && session.Width == 3, "Editing toolbar failed to insert.");
@@ -91,6 +120,9 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
+                    var tableGrid = ((DockPanel)editor.Content).Children.OfType<DataGrid>().Single();
+                    tableGrid.CancelEdit(DataGridEditingUnit.Cell);
+                    tableGrid.CancelEdit(DataGridEditingUnit.Row);
                     while (session.CanUndo) session.Undo();
                     editor.Close();
                 }
