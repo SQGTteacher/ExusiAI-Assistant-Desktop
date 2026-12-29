@@ -27,7 +27,7 @@ public sealed partial class WorkbookEdits
     private ImmutableDictionary<(string, string), Cell> changes = ImmutableDictionary<(string, string), Cell>.Empty;
     private readonly Dictionary<string, List<Cell>> sheets = new();
     public IEnumerable<string> Names => sheets.Keys;
-    public int Count => changes.Count;
+    public int Count => changes.Count + sizes.Count;
     public string FilePath { get; }
     public IEnumerable<Cell> Cells(string sheet) =>
         sheets[sheet].Select(c => Get(sheet, c.Address)).Concat(changes.Where(p =>
@@ -89,6 +89,7 @@ public sealed partial class WorkbookEdits
                 xml.Descendants(Ns + "f").Any(f => f.Attribute("ref") != null) ? "含区域公式" :
                 xml.Descendants(Ns + "tableParts").Any() ? "含结构化表" : "";
             guards[name] = guard;
+            ReadSizes(name, xml.Root);
             var columnStyles = new int[16385];
             foreach (var col in xml.Root.Elements(Ns + "cols").Elements(Ns + "col"))
             {
@@ -171,9 +172,11 @@ public sealed partial class WorkbookEdits
                 var styles = changes.Values.Any(c => c.Style != null)
                     ? new XDocument(parts["xl/styles.xml"]) : null;
                 var cache = new Dictionary<(int, Appearance), int>();
-                foreach (var group in changes.GroupBy(p => p.Key.Item1))
+                var bySheet = changes.ToLookup(p => p.Key.Item1);
+                foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet)).Distinct())
                 {
-                    var path = paths[group.Key];
+                    var group = bySheet[name];
+                    var path = paths[name];
                     var doc = new XDocument(parts[path]);
                     var map = doc.Root!.Element(Ns + "sheetData")!.Elements(Ns + "row").Elements(Ns + "c")
                         .ToDictionary(x => (string)x.Attribute("r")!);
@@ -184,7 +187,7 @@ public sealed partial class WorkbookEdits
                         var node = map[cell.Address];
                         if (cell.Style is { } patch)
                         {
-                            var key = (EffectiveStyle(group.Key, cell.Address), patch);
+                            var key = (EffectiveStyle(name, cell.Address), patch);
                             if (!cache.TryGetValue(key, out var index))
                                 cache[key] = index = AddStyle(styles!.Root!, key.Item1, patch);
                             node.SetAttributeValue("s", index);
@@ -206,6 +209,7 @@ public sealed partial class WorkbookEdits
                             new XElement(Ns + "is", new XElement(Ns + "t",
                                 new XAttribute(XNamespace.Xml + "space", "preserve"), EncodeText(cell.Value))));
                     }
+                    WriteSizes(name, doc);
                     Write(path, doc);
                 }
                 if (styles != null) Write("xl/styles.xml", styles);

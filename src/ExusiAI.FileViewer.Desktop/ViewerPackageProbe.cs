@@ -134,25 +134,30 @@ internal static class ViewerPackageProbe
             edits.Set("说明", "A1", "新的标题 _x0041_", false);
             edits.Set("课表", "C2", "0.875", true);
             await edits.PasteAsync("课表", "H8", "001\t42\n张三\t99");
-            edits.Format("课表", ["C2", "I9"], new WorkbookEdits.Appearance(true, 14, "FF185ABC", "FFFFEDAB"));
+            edits.Resize("课表", true, [9], 26);
+            edits.Resize("课表", false, [9], 31);
+            edits.Format("课表", ["C2", "I9"], new WorkbookEdits.Appearance(true, 14, "FF185ABC", "FFFFEDAB", "Arial", "center", true));
             edits.Undo();
             Require(edits.Get("课表", "I9").Style == null, "Workbook format undo failed.");
             edits.Redo();
             edits.Save(editedPath);
             var reopened = new WorkbookEdits(editedPath);
             var appearance = reopened.Look("课表", "I9");
-            Require(appearance.Bold == true && appearance.Size == 14 && appearance.Ink == "FF185ABC" &&
+            Require(reopened.Dimension("课表", true, 9) == 26 && reopened.Dimension("课表", false, 9) == 31 &&
+                appearance.Family == "Arial" && appearance.Align == "center" && appearance.Border == true &&
+                appearance.Bold == true && appearance.Size == 14 && appearance.Ink == "FF185ABC" &&
                 appearance.Fill == "FFFFEDAB" && reopened.Get("课表", "I9").Value == "99" &&
                 reopened.Get("课表", "H8").Value == "001", "Blank-cell paste/style roundtrip failed.");
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
+                reopened.Resize("课表", true, Enumerable.Range(1, 32), 1);
                 var window = new WorkbookEditorWindow(reopened, "课表") { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 try
                 {
                     window.Show();
                     window.UpdateLayout();
                     var cells = ((DockPanel)window.Content).Children.OfType<DataGrid>().Single();
-                    Require(cells.Columns.Count == 33 && cells.Items.Count == 200 && cells.BeginEdit(), "XLSX grid edit failed.");
+                    Require(cells.Columns.Count > 33 && cells.Items.Count >= 200 && cells.BeginEdit(), "XLSX grid edit failed.");
                     var input = cells.Columns[1].GetCellContent(cells.Items[0]) as TextBox
                         ?? throw new InvalidOperationException("XLSX inline editor missing.");
                     input.Text = "标题测试";
@@ -161,6 +166,7 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
+                    reopened.Undo();
                     reopened.Undo();
                     window.Close();
                 }

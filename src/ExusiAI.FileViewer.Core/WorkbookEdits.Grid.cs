@@ -7,7 +7,8 @@ namespace ExusiAI.FileViewer.Core;
 
 public sealed partial class WorkbookEdits
 {
-    public sealed record Appearance(bool? Bold = null, int? Size = null, string? Ink = null, string? Fill = null);
+    public sealed record Appearance(bool? Bold = null, int? Size = null, string? Ink = null, string? Fill = null,
+        string? Family = null, string? Align = null, bool? Border = null);
     private readonly Dictionary<string, string> guards = new();
     private readonly Dictionary<string, (TableCellAddress Start, TableCellAddress End)[]> merged = new();
     private readonly Dictionary<string, int[]> inheritedColumns = new();
@@ -20,8 +21,8 @@ public sealed partial class WorkbookEdits
     }
 
     private readonly Dictionary<(string, string), int> styleIds = new();
-    private readonly List<ImmutableDictionary<(string, string), Cell>> undo = new();
-    private readonly Stack<ImmutableDictionary<(string, string), Cell>> redo = new();
+    private readonly List<Snapshot> undo = new();
+    private readonly Stack<Snapshot> redo = new();
 
     private static TableCellAddress Parse(string address)
     {
@@ -58,7 +59,7 @@ public sealed partial class WorkbookEdits
         if (ReferenceEquals(result, changes)) return;
         if (originals.Count + result.Keys.Count(k => !originals.ContainsKey(k)) > 100000 || result.Values.Sum(c => (long)c.Value.Length) > 8000000)
             throw new InvalidDataException("编辑内容超过上限。");
-        undo.Add(changes);
+        undo.Add(new(changes, sizes));
         if (undo.Count > 30) undo.RemoveAt(0);
         redo.Clear();
         changes = result;
@@ -67,16 +68,16 @@ public sealed partial class WorkbookEdits
     public void Undo()
     {
         if (undo.Count == 0) return;
-        redo.Push(changes);
-        changes = undo[^1];
+        redo.Push(new(changes, sizes));
+        (changes, sizes) = undo[^1];
         undo.RemoveAt(undo.Count - 1);
     }
 
     public void Redo()
     {
         if (!redo.TryPop(out var state)) return;
-        undo.Add(changes);
-        changes = state;
+        undo.Add(new(changes, sizes));
+        (changes, sizes) = state;
     }
 
     public static bool IsNumber(string value) => value.Length <= 16 && value.Count(char.IsAsciiDigit) <= 15 &&
@@ -121,7 +122,8 @@ public sealed partial class WorkbookEdits
             var cell = Get(sheet, address);
             var old = cell.Style;
             return cell with { Style = new Appearance(patch.Bold ?? old?.Bold, patch.Size ?? old?.Size,
-                patch.Ink ?? old?.Ink, patch.Fill ?? old?.Fill) };
+                patch.Ink ?? old?.Ink, patch.Fill ?? old?.Fill, patch.Family ?? old?.Family,
+                patch.Align ?? old?.Align, patch.Border ?? old?.Border) };
         }));
     }
 
@@ -132,12 +134,16 @@ public sealed partial class WorkbookEdits
         var xf = root?.Element(Ns + "cellXfs")?.Elements(Ns + "xf").ElementAtOrDefault(EffectiveStyle(sheet, address));
         var font = root?.Element(Ns + "fonts")?.Elements(Ns + "font").ElementAtOrDefault((int?)xf?.Attribute("fontId") ?? 0);
         var fill = root?.Element(Ns + "fills")?.Elements(Ns + "fill").ElementAtOrDefault((int?)xf?.Attribute("fillId") ?? 0);
+        var border = root?.Element(Ns + "borders")?.Elements(Ns + "border").ElementAtOrDefault((int?)xf?.Attribute("borderId") ?? 0);
         var bold = font?.Element(Ns + "b");
         int.TryParse((string?)font?.Element(Ns + "sz")?.Attribute("val"), out var size);
         return new(patch?.Bold ?? (bold != null && (string?)bold.Attribute("val") is not ("0" or "false")),
             patch?.Size ?? (size is >= 6 and <= 72 ? size : 11),
             patch?.Ink ?? (string?)font?.Element(Ns + "color")?.Attribute("rgb"),
-            patch?.Fill ?? (string?)fill?.Element(Ns + "patternFill")?.Element(Ns + "fgColor")?.Attribute("rgb"));
+            patch?.Fill ?? (string?)fill?.Element(Ns + "patternFill")?.Element(Ns + "fgColor")?.Attribute("rgb"),
+            patch?.Family ?? (string?)font?.Element(Ns + "name")?.Attribute("val"),
+            patch?.Align ?? (string?)xf?.Element(Ns + "alignment")?.Attribute("horizontal"),
+            patch?.Border ?? border?.Elements().Any(e => e.Attribute("style") != null));
     }
 
     private static int AddStyle(XElement root, int id, Appearance patch)
@@ -157,7 +163,7 @@ public sealed partial class WorkbookEdits
             return index;
         }
         var xf = new XElement(root.Element(Ns + "cellXfs")!.Elements(Ns + "xf").ElementAt(id));
-        if (patch.Bold != null || patch.Size != null || patch.Ink != null)
+        if (patch.Bold != null || patch.Size != null || patch.Ink != null || patch.Family != null)
         {
             var font = new XElement(root.Element(Ns + "fonts")!.Elements(Ns + "font").ElementAt((int?)xf.Attribute("fontId") ?? 0));
             void Set(string name, string attribute, object? value)
@@ -166,6 +172,11 @@ public sealed partial class WorkbookEdits
                 var tag = font.Element(Ns + name);
                 if (tag == null) font.Add(tag = new XElement(Ns + name));
                 tag.ReplaceAttributes(new XAttribute(attribute, value));
+            }
+            if (patch.Family != null)
+            {
+                font.Elements(Ns + "scheme").Remove();
+                Set("name", "val", patch.Family);
             }
             Set("b", "val", patch.Bold);
             Set("sz", "val", patch.Size);
@@ -179,6 +190,40 @@ public sealed partial class WorkbookEdits
                 new XElement(Ns + "fgColor", new XAttribute("rgb", patch.Fill))));
             xf.SetAttributeValue("fillId", Add("fills", fill));
             xf.SetAttributeValue("applyFill", 1);
+        }
+        if (patch.Align != null)
+        {
+            var alignment = xf.Element(Ns + "alignment");
+            if (alignment == null) xf.AddFirst(alignment = new XElement(Ns + "alignment"));
+            alignment.SetAttributeValue("horizontal", patch.Align);
+            xf.SetAttributeValue("applyAlignment", 1);
+        }
+        if (patch.Border is bool enabled)
+        {
+            var borders = root.Element(Ns + "borders");
+            if (borders == null)
+            {
+                borders = new XElement(Ns + "borders", new XAttribute("count", 1), new XElement(Ns + "border"));
+                (root.Element(Ns + "cellStyleXfs") ?? root.Element(Ns + "cellXfs")!).AddBeforeSelf(borders);
+            }
+            var old = borders.Elements(Ns + "border").ElementAtOrDefault((int?)xf.Attribute("borderId") ?? 0);
+            var border = old == null ? new XElement(Ns + "border") : new XElement(old);
+            string[] order = ["left", "right", "top", "bottom", "diagonal", "vertical", "horizontal"];
+            foreach (var edge in order.Take(4))
+            {
+                var side = border.Element(Ns + edge);
+                if (side == null)
+                {
+                    side = new XElement(Ns + edge);
+                    var next = border.Elements().FirstOrDefault(x => Array.IndexOf(order, x.Name.LocalName) > Array.IndexOf(order, edge));
+                    if (next == null) border.Add(side);
+                    else next.AddBeforeSelf(side);
+                }
+                side.RemoveNodes();
+                side.SetAttributeValue("style", enabled ? "thin" : null);
+            }
+            xf.SetAttributeValue("borderId", Add("borders", border));
+            xf.SetAttributeValue("applyBorder", 1);
         }
         return Add("cellXfs", xf);
     }
