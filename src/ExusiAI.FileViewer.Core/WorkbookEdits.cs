@@ -27,7 +27,7 @@ public sealed partial class WorkbookEdits
     private ImmutableDictionary<(string, string), Cell> changes = ImmutableDictionary<(string, string), Cell>.Empty;
     private readonly Dictionary<string, List<Cell>> sheets = new();
     public IEnumerable<string> Names => sheets.Keys;
-    public int Count => changes.Count + sizes.Count;
+    public int Count => changes.Count + sizes.Count + regions.Count;
     public string FilePath { get; }
     public IEnumerable<Cell> Cells(string sheet) =>
         sheets[sheet].Select(c => Get(sheet, c.Address)).Concat(changes.Where(p =>
@@ -110,8 +110,8 @@ public sealed partial class WorkbookEdits
             merged[name] = xml.Descendants(Ns + "mergeCell").Select(m =>
             {
                 var range = ((string)m.Attribute("ref")!).Split(':');
-                return (Parse(range[0]), Parse(range[^1]));
-            }).ToArray();
+                return new Region(Parse(range[0]), Parse(range[^1]));
+            }).ToImmutableHashSet();
             foreach (var node in xml.Root.Element(Ns + "sheetData")!.Elements(Ns + "row").Elements(Ns + "c"))
             {
                 token.ThrowIfCancellationRequested();
@@ -173,7 +173,7 @@ public sealed partial class WorkbookEdits
                     ? new XDocument(parts["xl/styles.xml"]) : null;
                 var cache = new Dictionary<(int, Appearance), int>();
                 var bySheet = changes.ToLookup(p => p.Key.Item1);
-                foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet)).Distinct())
+                foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet)).Concat(regions.Keys).Distinct())
                 {
                     var group = bySheet[name];
                     var path = paths[name];
@@ -210,6 +210,7 @@ public sealed partial class WorkbookEdits
                                 new XAttribute(XNamespace.Xml + "space", "preserve"), EncodeText(cell.Value))));
                     }
                     WriteSizes(name, doc);
+                    WriteMerges(name, doc);
                     Write(path, doc);
                 }
                 if (styles != null) Write("xl/styles.xml", styles);

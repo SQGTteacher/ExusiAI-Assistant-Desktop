@@ -121,6 +121,8 @@ internal sealed partial class WorkbookEditorWindow : Window
         bar.Children.Add(dimension);
         Add("列宽", () => SetSize(true, dimension.Text));
         Add("行高", () => SetSize(false, dimension.Text));
+        Add("合并单元格", () => ChangeMerge(false));
+        Add("拆分单元格", () => ChangeMerge(true));
         Add("保存并返回", async () => await SaveAsync(false));
         Add("另存为", async () => await SaveAsync(true));
         grid.Columns.Add(new DataGridTextColumn { Header = "#", Width = 75, IsReadOnly = true, Binding = new Binding("Number") });
@@ -220,6 +222,33 @@ internal sealed partial class WorkbookEditorWindow : Window
     {
         if (forward) book.Redo(); else book.Undo();
         ShowBlock(Position);
+    }
+
+    private void ChangeMerge(bool split)
+    {
+        try
+        {
+            if (split)
+            {
+                if (grid.CurrentCell.Item is not Line || grid.Columns.IndexOf(grid.CurrentCell.Column) < 1)
+                    throw new InvalidOperationException("请点击合并区域内的单元格。");
+                var position = Position;
+                book.Unmerge(current, position);
+                ShowBlock(position);
+                return;
+            }
+
+            var cells = SelectedPositions();
+            if (cells.Length < 2 || cells.Length != grid.SelectedCells.Count)
+                throw new InvalidOperationException("请选择至少两个数据单元格，不含行号。");
+            var start = new TableCellAddress(cells.Min(c => c.Row), cells.Min(c => c.Column));
+            var end = new TableCellAddress(cells.Max(c => c.Row), cells.Max(c => c.Column));
+            if ((end.Row - start.Row + 1) * (end.Column - start.Column + 1) != cells.Length)
+                throw new InvalidOperationException("请选择连续矩形区域。");
+            book.Merge(current, start, end);
+            ShowBlock(start);
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
     }
 
     private void Format(WorkbookEdits.Appearance patch)
