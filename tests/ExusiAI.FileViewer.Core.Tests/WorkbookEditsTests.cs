@@ -65,6 +65,79 @@ public sealed class WorkbookEditsTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public void FormulaEditsRecalculateAndRoundTrip()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "formulas.xlsx");
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Add(string name, string xml)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(xml);
+                }
+                Add("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='urn:rel'><sheets><sheet name='S' r:id='s'/></sheets></workbook>");
+                Add("xl/_rels/workbook.xml.rels", "<Relationships><R Id='s' Type='t/worksheet' Target='s.xml'/><R Id='chain' Type='t/calcChain' Target='calcChain.xml'/></Relationships>");
+                Add("xl/calcChain.xml", "<calcChain/>");
+                Add("[Content_Types].xml", "<Types><Override PartName='/xl/calcChain.xml'/></Types>");
+                Add("xl/s.xml", $"<worksheet xmlns='{ns}'><sheetData><row r='1'><c r='A1'><v>2</v></c><c r='B1' s='4'><f>A1+1</f><v>3</v></c><c r='C1'><f>OTHER(A1)</f><v>41</v></c><c r='D1'><f t='shared' si='1'>A1</f><v>2</v></c></row></sheetData></worksheet>");
+            }
+            var book = new WorkbookEdits(path);
+            Assert.Equal("3", book.Display("S", "B1"));
+            Assert.False(book.CanEditFormula("S", "C1"));
+            Assert.False(book.CanEditFormula("S", "D1"));
+            Assert.Throws<InvalidOperationException>(() => book.SetFormula("S", "C1", "=1"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "B1", "=1/0+"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "B1", "=SUM(A1:XFD99)"));
+            Assert.Equal(0, book.Count);
+            book.Set("S", "A2", "6", true);
+            book.Set("S", "A3", "=text", false);
+            book.SetFormula("S", "B1", "=sum($a$1:A4,2*3)");
+            book.SetFormula("S", "B2", "=AVERAGE(A1:A4)+MIN(A1:A4)+MAX(A1:A4)+COUNT(A1:A4)");
+            book.SetFormula("S", "B3", "=-(B1+B2)/2");
+            Assert.Equal("14", book.Display("S", "B1"));
+            Assert.Equal("14", book.Display("S", "B2"));
+            Assert.Equal("-14", book.Display("S", "B3"));
+            book.Set("S", "A1", "4", true);
+            Assert.Equal("-16.5", book.Display("S", "B3"));
+            book.Undo();
+            Assert.Equal("-14", book.Display("S", "B3"));
+            book.Redo();
+            book.SetFormula("S", "E1", "=E2");
+            book.SetFormula("S", "E2", "=E1");
+            Assert.Equal("#CYCLE!", book.Display("S", "E1"));
+            book.SetFormula("S", "E2", "=1/0");
+            Assert.Equal("#DIV/0!", book.Display("S", "E1"));
+            book.SetFormula("S", "E2", "");
+            Assert.Equal("0", book.Display("S", "E1"));
+            book.Save();
+            var copy = new WorkbookEdits(path);
+            Assert.Equal("-16.5", copy.Display("S", "B3"));
+            Assert.Equal("=SUM($A$1:A4,2*3)", copy.Get("S", "B1").Value);
+            Assert.Empty(copy.Get("S", "A3").Locked);
+            using (var zip = ZipFile.OpenRead(path))
+            {
+                Assert.Null(zip.GetEntry("xl/calcChain.xml"));
+                using var stream = zip.GetEntry("xl/s.xml")!.Open();
+                var map = XDocument.Load(stream).Descendants(ns + "c").ToDictionary(c => (string)c.Attribute("r")!);
+                Assert.Equal("4", (string?)map["B1"].Attribute("s"));
+                Assert.Equal("-16.5", map["B3"].Element(ns + "v")!.Value);
+                Assert.Equal("41", map["C1"].Element(ns + "v")!.Value);
+                Assert.Equal("shared", (string?)map["D1"].Element(ns + "f")!.Attribute("t"));
+            }
+            copy.SetFormula("S", "B1", "");
+            copy.Save();
+            var cleared = new WorkbookEdits(path);
+            Assert.Empty(cleared.Get("S", "B1").Locked);
+            Assert.Equal("-8.5", cleared.Display("S", "B3"));
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]
@@ -167,6 +240,7 @@ public sealed class WorkbookEditsTests
             Assert.Throws<InvalidOperationException>(() => book.Fill("A", new(1, 4), new(1, 4), new(1, 1)));
             Assert.Throws<InvalidOperationException>(() => book.Merge("B", new(3, 1), new(3, 2)));
             Assert.Throws<InvalidOperationException>(() => book.Merge("A", new(1, 1), new(1, 2)));
+            Assert.Throws<InvalidOperationException>(() => book.SetFormula("B", "B1", "=1"));
             var stale = new WorkbookEdits(path);
             Assert.Throws<InvalidOperationException>(() => book.Set("A", "B1", "45", true));
             Assert.Throws<InvalidOperationException>(() => book.Set("B", "A1", "45", true));
