@@ -181,16 +181,22 @@ public sealed partial class WorkbookEdits
 
             // Round a decimal mantissa to avoid binary midpoint errors and overflowing powers of ten.
             var culture = CultureInfo.InvariantCulture;
-            var parts = value.ToString("E14", culture).Split('E');
-            int exponent = int.Parse(parts[1], culture);
+            // Use the shortest round-trip representation so both decimal midpoints
+            // and all significant digits used by downstream expressions survive.
+            var parts = Math.Abs(value).ToString("R", culture).Split('E');
+            int exponent = parts.Length == 2 ? int.Parse(parts[1], culture) : 0;
+            int point = parts[0].IndexOf('.');
+            var raw = parts[0].Replace(".", "");
+            var significant = raw.TrimStart('0');
+            exponent += (point < 0 ? raw.Length : point) - (raw.Length - significant.Length) - 1;
             var digits = places + exponent;
-            if (digits >= 14) return value;
+            if (digits >= significant.Length - 1) return value;
             if (digits < -1) return 0;
-            var mantissa = decimal.Parse(parts[0], culture);
+            var mantissa = Math.Sign(value) * decimal.Parse(significant.Insert(1, "."), culture);
             var rounded = digits < 0
                 ? Math.Round(mantissa / 10, MidpointRounding.AwayFromZero) * 10
                 : Math.Round(mantissa, (int)digits, MidpointRounding.AwayFromZero);
-            return Check(double.Parse(rounded.ToString(culture) + "E" + parts[1], NumberStyles.Float, culture));
+            return Check(double.Parse(rounded.ToString(culture) + "E" + exponent.ToString(culture), NumberStyles.Float, culture));
         }
 
         private (long Row, int Column, long Height, int Width) Area()

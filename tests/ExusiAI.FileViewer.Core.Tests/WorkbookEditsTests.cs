@@ -179,6 +179,10 @@ public sealed class WorkbookEditsTests
             Check("D5", "=SUMIF(A1:A3,\"<60\")", "59");
             Check("D6", "=IF(1,1/0,0)", "#DIV/0!");
             Check("D7", "=IF(0,D7,42)", "42");
+            Check("E1", "=ROUND(1/3,15)*1E15-333333333333333", "0");
+            Check("E2", "=ROUND(0.00000125,7)*1E7", "13");
+            Check("E3", "=ROUND(5,-1)", "10");
+            Check("E4", "=ROUND(1/3,17)-1/3", "0");
             Check("D8", "=IF(1,D8,42)", "#CYCLE!");
             Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=IF(1,1,2+)"));
             Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=SUMIF(A1:A2,1,B1:B3)"));
