@@ -58,12 +58,25 @@ internal sealed partial class WorkbookEditorWindow
             lines.Add(new Line(book, current, top + lines.Count, () => first));
     }
 
+    private void EnsureViewport()
+    {
+        if (current == "" || first < 1) return;
+        var width = grid.Columns.Sum(c => c.Width.Value);
+        while (width <= grid.ActualWidth && first + grid.Columns.Count - 1 <= 16384)
+        {
+            int next = first + grid.Columns.Count - 1;
+            AddColumn(next);
+            width += ColumnPixels(next);
+        }
+    }
+
     private void Extend(object sender, ScrollChangedEventArgs e)
     {
         overlay?.InvalidateVisual();
         if (saving || current == "" || e.OriginalSource is not ScrollViewer viewer || e.ViewportHeight <= 0) return;
-        if (e.VerticalChange > 0 && viewer.ScrollableHeight - e.VerticalOffset < 12) AppendRows(HeightBlock);
-        if (e.HorizontalChange > 0 && viewer.ScrollableWidth - e.HorizontalOffset < 250) AppendColumns(WidthBlock);
+        if (viewer.ScrollableHeight == 0 || (e.VerticalChange > 0 && viewer.ScrollableHeight - e.VerticalOffset < 12)) AppendRows(HeightBlock);
+        if (e.ViewportWidth > 0 && viewer.ScrollableWidth == 0) EnsureViewport();
+        else if (e.HorizontalChange > 0 && viewer.ScrollableWidth - e.HorizontalOffset < 250) AppendColumns(WidthBlock);
         if (e.VerticalChange < 0 && e.VerticalOffset < 10 && top > 1)
         {
             var n = (int)Math.Min(HeightBlock, top - 1);
@@ -114,8 +127,10 @@ internal sealed partial class WorkbookEditorWindow
             if (e.Row.Item is Line line)
                 e.Row.Height = Math.Clamp(book.Dimension(current, false, (int)line.Number) * 4 / 3, 4, 546);
         };
+        grid.SizeChanged += (_, _) => EnsureViewport();
         grid.Loaded += (_, _) =>
         {
+            EnsureViewport();
             if (overlay == null && AdornerLayer.GetAdornerLayer(grid) is { } layer)
                 layer.Add(overlay = new MergeLayer(this) { IsHitTestVisible = false });
         };

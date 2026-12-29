@@ -208,13 +208,14 @@ public sealed partial class WorkbookEdits
             }
             var old = borders.Elements(Ns + "border").ElementAtOrDefault((int?)xf.Attribute("borderId") ?? 0);
             var border = old == null ? new XElement(Ns + "border") : new XElement(old);
-            foreach (var edge in new[] { "left", "right", "top", "bottom" })
+            string[] order = ["left", "right", "top", "bottom", "diagonal", "vertical", "horizontal"];
+            foreach (var edge in order.Take(4))
             {
                 var side = border.Element(Ns + edge);
                 if (side == null)
                 {
                     side = new XElement(Ns + edge);
-                    var next = border.Elements().FirstOrDefault(x => x.Name.LocalName is "diagonal" or "vertical" or "horizontal");
+                    var next = border.Elements().FirstOrDefault(x => Array.IndexOf(order, x.Name.LocalName) > Array.IndexOf(order, edge));
                     if (next == null) border.Add(side);
                     else next.AddBeforeSelf(side);
                 }

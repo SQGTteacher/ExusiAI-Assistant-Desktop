@@ -15,6 +15,11 @@ public sealed partial class WorkbookEdits
 
     private void ReadSizes(string sheet, XElement root)
     {
+        var defaults = root.Element(Ns + "sheetFormatPr");
+        if ((double?)defaults?.Attribute("defaultColWidth") is double w && double.IsFinite(w))
+            initial[new(sheet, true, 0)] = w;
+        if ((double?)defaults?.Attribute("defaultRowHeight") is double h && double.IsFinite(h))
+            initial[new(sheet, false, 0)] = h;
         foreach (var c in root.Elements(Ns + "cols").Elements(Ns + "col"))
         {
             if ((double?)c.Attribute("width") is not double width || !double.IsFinite(width)) continue;
@@ -35,7 +40,8 @@ public sealed partial class WorkbookEdits
     public double Dimension(string sheet, bool column, int index)
     {
         var axis = new Axis(sheet, column, index);
-        return sizes.TryGetValue(axis, out var size) ? size : initial.GetValueOrDefault(axis, column ? 16d : 24d);
+        return sizes.TryGetValue(axis, out var size) ? size : initial.GetValueOrDefault(axis,
+            initial.GetValueOrDefault(new Axis(sheet, column, 0), column ? 16d : 24d));
     }
 
     public void Resize(string sheet, bool column, IEnumerable<int> indices, double value)
@@ -136,17 +142,24 @@ public sealed partial class WorkbookEdits
                 new TableCellAddress(n, start.Column + (int)k)).ToString());
             var a = At(first);
             var b = At(last);
-            decimal x = 0, y = 0;
-            var series = last == first + 1 && a.Numeric && b.Numeric &&
-                decimal.TryParse(a.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out x) &&
-                decimal.TryParse(b.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out y);
+            var series = last == first + 1 && a.Numeric && b.Numeric;
+            double x = 0, y = 0;
+            if (series && (!double.TryParse(a.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
+                !double.TryParse(b.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
+                !double.IsFinite(x) || !double.IsFinite(y))) throw new InvalidDataException("填充数值超出范围。");
             if (series && (a.Locked != "" || b.Locked != "")) throw new InvalidOperationException("不能使用受保护单元格生成序列。");
             for (long i = edge + dir; dir > 0 ? i <= to : i >= to; i += dir)
             {
                 var period = last - first + 1;
                 var src = At(first + ((i - first) % period + period) % period);
                 if (src.Locked != "") throw new InvalidOperationException("无法从受保护单元格填充。");
-                var value = series ? (x + (i - first) * (y - x)).ToString(CultureInfo.InvariantCulture) : src.Value;
+                var value = src.Value;
+                if (series)
+                {
+                    var next = x + (i - first) * (y - x);
+                    if (!double.IsFinite(next)) throw new InvalidDataException("填充数值超出范围。");
+                    value = next.ToString("G15", CultureInfo.InvariantCulture);
+                }
                 edits.Add(At(i) with { Value = value, Numeric = src.Numeric });
             }
         }

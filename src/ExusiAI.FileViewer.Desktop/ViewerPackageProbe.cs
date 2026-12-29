@@ -150,13 +150,14 @@ internal static class ViewerPackageProbe
                 reopened.Get("课表", "H8").Value == "001", "Blank-cell paste/style roundtrip failed.");
             await System.Windows.Application.Current.Dispatcher.InvokeAsync(() =>
             {
+                reopened.Resize("课表", true, Enumerable.Range(1, 32), 1);
                 var window = new WorkbookEditorWindow(reopened, "课表") { Opacity = 0, ShowActivated = false, ShowInTaskbar = false };
                 try
                 {
                     window.Show();
                     window.UpdateLayout();
                     var cells = ((DockPanel)window.Content).Children.OfType<DataGrid>().Single();
-                    Require(cells.Columns.Count == 33 && cells.Items.Count == 200 && cells.BeginEdit(), "XLSX grid edit failed.");
+                    Require(cells.Columns.Count > 33 && cells.Items.Count >= 200 && cells.BeginEdit(), "XLSX grid edit failed.");
                     var input = cells.Columns[1].GetCellContent(cells.Items[0]) as TextBox
                         ?? throw new InvalidOperationException("XLSX inline editor missing.");
                     input.Text = "标题测试";
@@ -165,6 +166,7 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
+                    reopened.Undo();
                     reopened.Undo();
                     window.Close();
                 }
