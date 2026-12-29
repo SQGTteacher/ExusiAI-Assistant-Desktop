@@ -9,7 +9,7 @@ using Microsoft.Win32;
 
 namespace ExusiAI.FileViewer.Desktop;
 
-internal sealed class WorkbookEditorWindow : Window
+internal sealed partial class WorkbookEditorWindow : Window
 {
     private readonly WorkbookEdits book;
     private readonly ComboBox sheet = new() { MinWidth = 128, MaxWidth = 220 };
@@ -19,7 +19,7 @@ internal sealed class WorkbookEditorWindow : Window
     private readonly DataGrid grid = new()
     {
         CanUserAddRows = false, CanUserDeleteRows = false, AutoGenerateColumns = false,
-        CanUserSortColumns = false, CanUserReorderColumns = false, RowHeight = 33,
+        CanUserSortColumns = false, CanUserReorderColumns = false, CanUserResizeColumns = false, CanUserResizeRows = false, EnableRowVirtualization = true,
         SelectionUnit = DataGridSelectionUnit.Cell, EnableColumnVirtualization = true,
         HeadersVisibility = DataGridHeadersVisibility.Column, ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader
     };
@@ -34,6 +34,9 @@ internal sealed class WorkbookEditorWindow : Window
         public Brush Ink => ColorBrush(style.Ink, Brushes.Black);
         public Brush Fill => ColorBrush(style.Fill, cell.Locked.Length == 0 ? Brushes.White : Brushes.Gainsboro);
         public FontWeight Weight => style.Bold == true ? FontWeights.Bold : FontWeights.Normal;
+        public FontFamily Face => new(string.IsNullOrWhiteSpace(style.Family) ? "Segoe UI" : style.Family);
+        public TextAlignment Alignment => style.Align switch { "right" => TextAlignment.Right, "center" => TextAlignment.Center, _ => TextAlignment.Left };
+        public Brush Edge => style.Border == true ? Brushes.Black : Brushes.Transparent;
         public double Points => (style.Size ?? 11) * 4d / 3;
         private static Brush ColorBrush(string? rgb, Brush fallback)
         {
@@ -42,16 +45,16 @@ internal sealed class WorkbookEditorWindow : Window
         }
     }
 
-    private sealed class Line(WorkbookEdits model, string name, long number, int first)
+    private sealed class Line(WorkbookEdits model, string name, long number, Func<int> origin)
     {
         public long Number => number;
-        public TableCellAddress At(int index) => new(number, first + index);
+        public TableCellAddress At(int index) => new(number, origin() + index);
         private readonly Dictionary<int, Slot> cache = new();
         public Slot this[int index]
         {
             get
             {
-                var key = At(index).ToString();
+                var key = new TableCellAddress(number, index).ToString();
                 if (!cache.TryGetValue(index, out var slot))
                     cache[index] = slot = new Slot(model.Get(name, key), model.Look(name, key));
                 return slot;
@@ -105,27 +108,23 @@ internal sealed class WorkbookEditorWindow : Window
         string[] colors = ["FF000000", "FFFFFFFF", "FFC02121", "FF185ABC", "FF157448", "FFFFEDAB", "FFD9EAFE", "FFD9F5DC"];
         Add("字色", () => Format(new(Ink: colors[palette.SelectedIndex])));
         Add("底色", () => Format(new(Fill: colors[palette.SelectedIndex])));
+        var family = Options(Fonts.SystemFontFamilies.Select(f => f.Source).OrderBy(f => f).ToArray());
+        family.MaxWidth = 155;
+        family.SelectedItem = "Arial";
+        Add("字体", () => { if (family.SelectedItem is string face) Format(new(Family: face)); });
+        Add("左对齐", () => Format(new(Align: "left")));
+        Add("居中", () => Format(new(Align: "center")));
+        Add("右对齐", () => Format(new(Align: "right")));
+        Add("全边框", () => Format(new(Border: true)));
+        Add("清除边框", () => Format(new(Border: false)));
+        var dimension = new TextBox { Width = 52, Text = "20", ToolTip = "列宽（字符）或行高（磅）" };
+        bar.Children.Add(dimension);
+        Add("列宽", () => SetSize(true, dimension.Text));
+        Add("行高", () => SetSize(false, dimension.Text));
         Add("保存并返回", async () => await SaveAsync(false));
         Add("另存为", async () => await SaveAsync(true));
         grid.Columns.Add(new DataGridTextColumn { Header = "#", Width = 75, IsReadOnly = true, Binding = new Binding("Number") });
-        for (var i = 0; i < WidthBlock; i++)
-        {
-            var style = new Style(typeof(TextBlock));
-            void Bind(DependencyProperty property, string field) =>
-                style.Setters.Add(new Setter(property, new Binding($"[{i}].{field}") { Mode = BindingMode.OneWay }));
-            Bind(TextBlock.ForegroundProperty, "Ink");
-            Bind(TextBlock.BackgroundProperty, "Fill");
-            Bind(TextBlock.FontWeightProperty, "Weight");
-            Bind(TextBlock.FontSizeProperty, "Points");
-            style.Setters.Add(new Setter(TextBlock.PaddingProperty, new Thickness(5, 3, 5, 3)));
-            var selected = new DataTrigger { Binding = new Binding("IsSelected")
-                { RelativeSource = new RelativeSource(RelativeSourceMode.FindAncestor, typeof(DataGridCell), 1) }, Value = true };
-            selected.Setters.Add(new Setter(TextBlock.BackgroundProperty, Brushes.Transparent));
-            selected.Setters.Add(new Setter(TextBlock.ForegroundProperty, SystemColors.HighlightTextBrush));
-            style.Triggers.Add(selected);
-            grid.Columns.Add(new DataGridTextColumn { Width = 116, ElementStyle = style,
-                Binding = new Binding($"[{i}].Text") { Mode = BindingMode.TwoWay, UpdateSourceTrigger = UpdateSourceTrigger.Explicit } });
-        }
+        WireLayout();
         grid.FrozenColumnCount = 1;
         grid.CurrentCellChanged += (_, _) => { if (grid.CurrentCell.Item is Line) address.Text = Position.ToString(); };
         grid.BeginningEdit += (_, e) =>
@@ -146,7 +145,8 @@ internal sealed class WorkbookEditorWindow : Window
             {
                 var numeric = kind.SelectedIndex == 2 || (kind.SelectedIndex == 0 && WorkbookEdits.IsNumber(input.Text));
                 book.Set(current, key, input.Text, numeric);
-                line[index].Text = input.Text;
+                line[first + index].Text = input.Text;
+                overlay?.InvalidateVisual();
                 Status();
             }
             catch (Exception ex) { note.Text = ex.Message; e.Cancel = true; }
@@ -158,7 +158,7 @@ internal sealed class WorkbookEditorWindow : Window
             if (sheet.SelectedItem is not string name || name == current) return;
             if (current != "" && !Commit()) { sheet.SelectedItem = current; return; }
             current = name;
-            ShowBlock(new(1, 1));
+            ShowBlock(new(1, 1), true);
         };
         sheet.SelectedItem = active;
         if (sheet.SelectedIndex < 0) sheet.SelectedIndex = 0;
@@ -182,22 +182,30 @@ internal sealed class WorkbookEditorWindow : Window
 
     private bool Commit() => grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true);
     private TableCellAddress Position => grid.CurrentCell.Item is Line line ?
-        line.At(Math.Max(0, grid.Columns.IndexOf(grid.CurrentCell.Column) - 1)) : new(1, 1);
-    private void Status() => note.Text = $"已修改 {book.Count} 格 · 每区 200 行 × 32 列 · 双击或 F2 编辑 · 显示原始值，公式由 Excel 重算";
+        line.At(Math.Max(0, grid.Columns.IndexOf(grid.CurrentCell.Column) - 1)) : new(Math.Max(1, top), Math.Max(1, first));
+    private void Status() => note.Text = $"已修改 {book.Count} 项 · 选区内按 Alt 拖动填充 · 双击或 F2 编辑 · 显示原始值，公式由 Excel 重算";
     private void Locate()
     {
-        if (TableCellAddress.TryParse(address.Text, out var pos) && pos.Row <= 1048576 && pos.Column <= 16384) ShowBlock(pos);
+        if (TableCellAddress.TryParse(address.Text, out var pos) && pos.Row <= 1048576 && pos.Column <= 16384) ShowBlock(pos, true);
         else note.Text = "请输入有效地址，如 B12。";
     }
     private void Shift(int rows, int cols) => ShowBlock(new(Math.Clamp(Position.Row + rows, 1, 1048576),
-        Math.Clamp(Position.Column + cols, 1, 16384)));
-    private void ShowBlock(TableCellAddress pos)
+        Math.Clamp(Position.Column + cols, 1, 16384)), true);
+    private void ShowBlock(TableCellAddress pos, bool jump = false)
     {
-        var first = (pos.Column - 1) / WidthBlock * WidthBlock + 1;
-        var top = (pos.Row - 1) / HeightBlock * HeightBlock + 1;
-        for (int i = 0; i < WidthBlock; i++) grid.Columns[i + 1].Header = TableCellAddress.ColumnName(first + i);
-        var lines = Enumerable.Range(0, (int)Math.Min(HeightBlock, 1048577 - top))
-            .Select(i => new Line(book, current, top + i, first)).ToArray();
+        overlay?.InvalidateVisual();
+        if (jump)
+        {
+            first = Math.Max(1, (pos.Column - 1) / WidthBlock * WidthBlock + 1 - WidthBlock);
+            top = Math.Max(1, (pos.Row - 1) / HeightBlock * HeightBlock + 1 - HeightBlock);
+            grid.ItemsSource = null;
+            while (grid.Columns.Count > 1) grid.Columns.RemoveAt(grid.Columns.Count - 1);
+            AppendColumns(Math.Max(WidthBlock, pos.Column - first + 8));
+        }
+        else for (int i = 1; i < grid.Columns.Count; i++) grid.Columns[i].Width = ColumnPixels(first + i - 1);
+        var count = jump ? Math.Max(HeightBlock, (int)(pos.Row - top) + 24) : lines.Count;
+        lines = new();
+        AppendRows(count);
         grid.ItemsSource = lines;
         var item = lines[(int)(pos.Row - top)];
         var col = grid.Columns[pos.Column - first + 1];
@@ -227,7 +235,7 @@ internal sealed class WorkbookEditorWindow : Window
             foreach (var item in selected)
             {
                 var at = (Line)item.Item;
-                var index = (int)((at.Number - 1) % HeightBlock);
+                var index = (int)(at.Number - top);
                 grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[index], item.Column));
             }
         }

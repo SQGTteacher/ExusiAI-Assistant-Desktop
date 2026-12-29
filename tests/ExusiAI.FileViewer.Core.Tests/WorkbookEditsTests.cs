@@ -37,8 +37,27 @@ public sealed class WorkbookEditsTests
             var book = new WorkbookEdits(path);
             await book.PasteAsync("A", "C1", "-00123\t+00123");
             book.Format("A", ["A1", "B1", "A2", "B2"], new(Bold: true));
+            await book.PasteAsync("A", "F1", "2\n5");
+            book.Fill("A", new(1, 6), new(2, 6), new(5, 6));
+            Assert.Equal("14", book.Get("A", "F5").Value);
+            book.Undo();
+            Assert.Empty(book.Get("A", "F3").Value);
+            book.Redo();
+            book.Resize("A", true, [1], 27.5);
+            book.Resize("A", false, [8], 33);
+            book.Undo();
+            Assert.Equal(24d, book.Dimension("A", false, 8));
+            book.Redo();
+            book.Format("A", ["F3"], new(Family: "Arial", Align: "right", Border: true));
             book.Save();
             var copy = new WorkbookEdits(path);
+            Assert.Equal(27.5, copy.Dimension("A", true, 1));
+            Assert.Equal(33d, copy.Dimension("A", false, 8));
+            Assert.Equal("14", copy.Get("A", "F5").Value);
+            var look = copy.Look("A", "F3");
+            Assert.Equal("Arial", look.Family);
+            Assert.Equal("right", look.Align);
+            Assert.True(look.Border);
             Assert.False(copy.Get("A", "C1").Numeric);
             Assert.Equal("+00123", copy.Get("A", "D1").Value);
             using var zipRead = ZipFile.OpenRead(path);
@@ -79,6 +98,8 @@ public sealed class WorkbookEditsTests
                 Add("xl/styles.xml", "unchanged");
             }
             var book = new WorkbookEdits(path);
+            Assert.Throws<InvalidOperationException>(() => book.Resize("B", false, [1], 30));
+            Assert.Throws<InvalidOperationException>(() => book.Fill("A", new(1, 4), new(1, 4), new(1, 1)));
             var stale = new WorkbookEdits(path);
             Assert.Throws<InvalidOperationException>(() => book.Set("A", "B1", "45", true));
             Assert.Throws<InvalidOperationException>(() => book.Set("B", "A1", "45", true));
