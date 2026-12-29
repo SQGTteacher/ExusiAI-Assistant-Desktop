@@ -6,6 +6,65 @@ namespace ExusiAI.FileViewer.Core.Tests;
 
 public sealed class WorkbookEditsTests
 {
+    [Fact]
+    public void MergeHistoryAndWorksheetXmlRoundTrip()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "merge.xlsx");
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Add(string name, string xml)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(xml);
+                }
+                Add("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='urn:rel'><sheets><sheet name='A' r:id='a'/><sheet name='B' r:id='b'/></sheets></workbook>");
+                Add("xl/_rels/workbook.xml.rels", "<Relationships><R Id='a' Type='t/worksheet' Target='a.xml'/><R Id='b' Type='t/worksheet' Target='b.xml'/></Relationships>");
+                Add("xl/a.xml", $"<worksheet xmlns='{ns}'><dimension ref='A1:B1'/><sheetData><row r='1'><c r='A1'><v>42</v></c><c r='B1' s='3'/></row></sheetData><printOptions/></worksheet>");
+                Add("xl/b.xml", $"<worksheet xmlns='{ns}'><sheetData/><mergeCells count='1'><mergeCell ref='C1:D2'/></mergeCells></worksheet>");
+            }
+            var book = new WorkbookEdits(path);
+            book.Merge("A", new(1, 1), new(2, 3));
+            Assert.Throws<InvalidOperationException>(() => book.Set("A", "B1", "x", false));
+            Assert.Throws<InvalidOperationException>(() => book.Merge("A", new(2, 3), new(3, 4)));
+            Assert.Throws<InvalidDataException>(() => book.Merge("A", new(4, 1), new(4, 1)));
+            book.Unmerge("B", new(2, 4));
+            book.Undo();
+            Assert.Single(book.Merges("B"));
+            book.Undo();
+            Assert.Equal(0, book.Count);
+            book.Redo();
+            book.Redo();
+            book.Save();
+            using (var zip = ZipFile.OpenRead(path))
+            {
+                using var stream = zip.GetEntry("xl/a.xml")!.Open();
+                var xml = XDocument.Load(stream);
+                var group = xml.Descendants(ns + "mergeCells").Single();
+                Assert.Equal("1", (string?)group.Attribute("count"));
+                Assert.Equal("A1:C2", (string?)group.Element(ns + "mergeCell")!.Attribute("ref"));
+                Assert.Equal("A1:C2", (string?)xml.Descendants(ns + "dimension").Single().Attribute("ref"));
+                Assert.Equal(ns + "printOptions", group.ElementsAfterSelf().First().Name);
+                Assert.Equal("3", (string?)xml.Descendants(ns + "c").Last().Attribute("s"));
+            }
+            var copy = new WorkbookEdits(path);
+            Assert.Empty(copy.Merges("B"));
+            Assert.Equal("42", copy.Get("A", "A1").Value);
+            Assert.NotEmpty(copy.Get("A", "C2").Locked);
+            copy.Unmerge("A", new(1, 2));
+            copy.Set("A", "B1", " ", false);
+            Assert.Throws<InvalidOperationException>(() => copy.Merge("A", new(1, 1), new(1, 2)));
+            copy.Save();
+            var final = new WorkbookEdits(path);
+            Assert.Empty(final.Merges("A"));
+            Assert.Equal(" ", final.Get("A", "B1").Value);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]
@@ -106,6 +165,8 @@ public sealed class WorkbookEditsTests
             var book = new WorkbookEdits(path);
             Assert.Throws<InvalidOperationException>(() => book.Resize("B", false, [1], 30));
             Assert.Throws<InvalidOperationException>(() => book.Fill("A", new(1, 4), new(1, 4), new(1, 1)));
+            Assert.Throws<InvalidOperationException>(() => book.Merge("B", new(3, 1), new(3, 2)));
+            Assert.Throws<InvalidOperationException>(() => book.Merge("A", new(1, 1), new(1, 2)));
             var stale = new WorkbookEdits(path);
             Assert.Throws<InvalidOperationException>(() => book.Set("A", "B1", "45", true));
             Assert.Throws<InvalidOperationException>(() => book.Set("B", "A1", "45", true));

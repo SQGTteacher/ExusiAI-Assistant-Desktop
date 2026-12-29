@@ -7,11 +7,13 @@ namespace ExusiAI.FileViewer.Core;
 public sealed partial class WorkbookEdits
 {
     private readonly record struct Axis(string Sheet, bool Column, int Index);
-    private sealed record Snapshot(ImmutableDictionary<(string, string), Cell> Cells, ImmutableDictionary<Axis, double> Sizes);
+    private sealed record Snapshot(ImmutableDictionary<(string, string), Cell> Cells, ImmutableDictionary<Axis, double> Sizes,
+        ImmutableDictionary<string, ImmutableHashSet<Region>> Regions);
     private ImmutableDictionary<Axis, double> sizes = ImmutableDictionary<Axis, double>.Empty;
     private readonly Dictionary<Axis, double> initial = new();
 
-    public IEnumerable<(TableCellAddress Start, TableCellAddress End)> Merges(string sheet) => merged[sheet];
+    public IEnumerable<(TableCellAddress Start, TableCellAddress End)> Merges(string sheet) =>
+        Active(sheet).Select(r => (r.Start, r.End));
 
     private void ReadSizes(string sheet, XElement root)
     {
@@ -59,9 +61,7 @@ public sealed partial class WorkbookEdits
             next = initial.TryGetValue(key, out var old) && old == value ? next.Remove(key) : next.SetItem(key, value);
         }
         if (next == sizes) return;
-        undo.Add(new(changes, sizes));
-        if (undo.Count > 30) undo.RemoveAt(0);
-        redo.Clear();
+        Remember();
         sizes = next;
     }
 

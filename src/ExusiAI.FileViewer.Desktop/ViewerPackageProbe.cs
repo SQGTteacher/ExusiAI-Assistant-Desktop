@@ -163,11 +163,25 @@ internal static class ViewerPackageProbe
                     input.Text = "标题测试";
                     Require(cells.CommitEdit(DataGridEditingUnit.Cell, true) && cells.CommitEdit(DataGridEditingUnit.Row, true) &&
                         reopened.Get("课表", "A1").Value == "标题测试", "XLSX edit did not commit.");
+                    void ClickLayout(string caption)
+                    {
+                        var button = ((DockPanel)window.Content).Children.OfType<WrapPanel>().Single()
+                            .Children.OfType<Button>().Single(b => Equals(b.Content, caption));
+                        button.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                        window.UpdateLayout();
+                    }
+                    cells.SelectedCells.Clear();
+                    cells.SelectedCells.Add(new DataGridCellInfo(cells.Items[11], cells.Columns[10]));
+                    cells.SelectedCells.Add(new DataGridCellInfo(cells.Items[11], cells.Columns[11]));
+                    ClickLayout("合并单元格");
+                    Require(reopened.Get("课表", "K12").Locked.Length > 0, "Merge did not protect K12.");
+                    cells.CurrentCell = new DataGridCellInfo(cells.Items[11], cells.Columns[11]);
+                    ClickLayout("拆分单元格");
+                    Require(reopened.Get("课表", "K12").Locked.Length == 0, "Unmerge did not release K12.");
                 }
                 finally
                 {
-                    reopened.Undo();
-                    reopened.Undo();
+                    for (int i = 0; i < 4 && reopened.Count > 0; i++) reopened.Undo();
                     window.Close();
                 }
             });

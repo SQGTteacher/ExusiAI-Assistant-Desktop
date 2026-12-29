@@ -10,7 +10,7 @@ public sealed partial class WorkbookEdits
     public sealed record Appearance(bool? Bold = null, int? Size = null, string? Ink = null, string? Fill = null,
         string? Family = null, string? Align = null, bool? Border = null);
     private readonly Dictionary<string, string> guards = new();
-    private readonly Dictionary<string, (TableCellAddress Start, TableCellAddress End)[]> merged = new();
+    private readonly Dictionary<string, ImmutableHashSet<Region>> merged = new();
     private readonly Dictionary<string, int[]> inheritedColumns = new();
     private readonly Dictionary<(string, long), int> inheritedRows = new();
     private int EffectiveStyle(string sheet, string address)
@@ -38,7 +38,7 @@ public sealed partial class WorkbookEdits
         var key = (sheet, address);
         var cell = changes.GetValueOrDefault(key) ?? originals.GetValueOrDefault(key)
             ?? new Cell(address, "", false, guards[sheet]);
-        if (merged[sheet].Any(r => pos.Row >= r.Start.Row && pos.Row <= r.End.Row &&
+        if (Active(sheet).Any(r => pos.Row >= r.Start.Row && pos.Row <= r.End.Row &&
             pos.Column >= r.Start.Column && pos.Column <= r.End.Column && pos != r.Start))
             return cell with { Locked = "合并单元格非首格" };
         return cell;
@@ -59,25 +59,30 @@ public sealed partial class WorkbookEdits
         if (ReferenceEquals(result, changes)) return;
         if (originals.Count + result.Keys.Count(k => !originals.ContainsKey(k)) > 100000 || result.Values.Sum(c => (long)c.Value.Length) > 8000000)
             throw new InvalidDataException("编辑内容超过上限。");
-        undo.Add(new(changes, sizes));
+        Remember();
+        changes = result;
+    }
+
+    private void Remember()
+    {
+        undo.Add(new(changes, sizes, regions));
         if (undo.Count > 30) undo.RemoveAt(0);
         redo.Clear();
-        changes = result;
     }
 
     public void Undo()
     {
         if (undo.Count == 0) return;
-        redo.Push(new(changes, sizes));
-        (changes, sizes) = undo[^1];
+        redo.Push(new(changes, sizes, regions));
+        (changes, sizes, regions) = undo[^1];
         undo.RemoveAt(undo.Count - 1);
     }
 
     public void Redo()
     {
         if (!redo.TryPop(out var state)) return;
-        undo.Add(new(changes, sizes));
-        (changes, sizes) = state;
+        undo.Add(new(changes, sizes, regions));
+        (changes, sizes, regions) = state;
     }
 
     public static bool IsNumber(string value) => value.Length <= 16 && value.Count(char.IsAsciiDigit) <= 15 &&
