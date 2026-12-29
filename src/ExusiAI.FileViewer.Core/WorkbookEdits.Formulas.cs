@@ -13,8 +13,9 @@ public sealed partial class WorkbookEdits
 
     // Parse once without reading any cells before accepting an edit. Evaluation
     // errors (including cycles) must not hide invalid syntax later in the input.
-    private sealed class Expression(string source, Func<string, double?>? read)
+    private sealed class Expression(string source, Func<string, double?>? reader)
     {
+        private Func<string, double?>? read = reader;
         private int cursor;
         private int depth;
         private static readonly Regex Reference = new(@"\G\$?[A-Za-z]{1,3}\$?[1-9][0-9]{0,6}", RegexOptions.CultureInvariant);
@@ -33,7 +34,7 @@ public sealed partial class WorkbookEdits
             return true;
         }
 
-        private static InvalidDataException Invalid() => new("请使用同表单元格、四则运算或 SUM、AVERAGE、MIN、MAX、COUNT。");
+        private static InvalidDataException Invalid() => new("请使用同表单元格、四则运算或 SUM、AVERAGE、MIN、MAX、COUNT、IF、ROUND、SUMIF、COUNTIF。");
 
         public double Run()
         {
@@ -113,11 +114,133 @@ public sealed partial class WorkbookEdits
                 var start = cursor;
                 while (cursor < source.Length && char.IsAsciiLetter(source[cursor])) cursor++;
                 var name = source[start..cursor].ToUpperInvariant();
-                if (name is not ("SUM" or "AVERAGE" or "COUNT" or "MIN" or "MAX") || !Take('(')) throw Invalid();
-                value = Aggregate(name);
+                if (!Take('(')) throw Invalid();
+                value = name switch
+                {
+                    "IF" => Conditional(),
+                    "ROUND" => RoundNumber(),
+                    "COUNTIF" or "SUMIF" => Filtered(name == "COUNTIF"),
+                    "SUM" or "AVERAGE" or "COUNT" or "MIN" or "MAX" => Aggregate(name),
+                    _ => throw Invalid()
+                };
             }
             depth--;
             return Check(sign * value);
+        }
+
+        private string Operator()
+        {
+            Skip();
+            foreach (var op in new[] { "<=", ">=", "<>", "=", "<", ">" })
+            {
+                if (!source.AsSpan(cursor).StartsWith(op, StringComparison.Ordinal)) continue;
+                cursor += op.Length;
+                return op;
+            }
+            return "";
+        }
+
+        private static bool Compare(double left, string op, double right) => op switch
+        {
+            "<" => left < right,
+            ">" => left > right,
+            "<=" => left <= right,
+            ">=" => left >= right,
+            "<>" => left != right,
+            _ => left == right
+        };
+
+        private double Conditional()
+        {
+            var left = Sum();
+            var op = Operator();
+            bool test = op.Length == 0 ? left != 0 : Compare(left, op, Sum());
+            double Branch(bool selected)
+            {
+                if (!Take(',')) throw Invalid();
+                var previous = read;
+                // Still parse the inactive branch, without resolving references or evaluating errors.
+                if (!selected) read = null;
+                try { return Sum(); }
+                finally { read = previous; }
+            }
+            var yes = Branch(test);
+            var no = Branch(!test);
+            if (!Take(')')) throw Invalid();
+            return test ? yes : no;
+        }
+
+        private double RoundNumber()
+        {
+            var value = Sum();
+            if (!Take(',')) throw Invalid();
+            var places = Math.Truncate(Sum());
+            if (!Take(')')) throw Invalid();
+            if (read == null || value == 0) return value;
+
+            // Round a decimal mantissa to avoid binary midpoint errors and overflowing powers of ten.
+            var culture = CultureInfo.InvariantCulture;
+            var parts = value.ToString("E14", culture).Split('E');
+            int exponent = int.Parse(parts[1], culture);
+            var digits = places + exponent;
+            if (digits >= 14) return value;
+            if (digits < -1) return 0;
+            var mantissa = decimal.Parse(parts[0], culture);
+            var rounded = digits < 0
+                ? Math.Round(mantissa / 10, MidpointRounding.AwayFromZero) * 10
+                : Math.Round(mantissa, (int)digits, MidpointRounding.AwayFromZero);
+            return Check(double.Parse(rounded.ToString(culture) + "E" + parts[1], NumberStyles.Float, culture));
+        }
+
+        private (long Row, int Column, long Height, int Width) Area()
+        {
+            var a = Address() ?? throw Invalid();
+            var b = Take(':') ? Address() ?? throw Invalid() : a;
+            var height = Math.Abs(a.Row - b.Row) + 1;
+            var width = Math.Abs(a.Column - b.Column) + 1;
+            if (height * width > 50000) throw new InvalidDataException("单个引用区域最多 5 万格。");
+            return (Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column), height, width);
+        }
+
+        private double Filtered(bool count)
+        {
+            var criteria = Area();
+            if (!Take(',')) throw Invalid();
+            string op = "=";
+            double threshold;
+            if (Take('"'))
+            {
+                op = Operator();
+                Skip();
+                var sign = Take('-') ? -1 : 1;
+                if (sign == 1) Take('+');
+                var number = Number.Match(source, cursor);
+                if (!number.Success || !double.TryParse(number.Value, NumberStyles.Float,
+                    CultureInfo.InvariantCulture, out threshold) || !double.IsFinite(threshold)) throw Invalid();
+                cursor += number.Length;
+                threshold *= sign;
+                if (!Take('"')) throw Invalid();
+            }
+            else threshold = Sum();
+
+            var values = !count && Take(',') ? Area() : criteria;
+            if (!Take(')') || values.Height != criteria.Height || values.Width != criteria.Width)
+                throw new InvalidDataException("请检查参数数量，条件区域和求和区域须同形。");
+            var resolve = read;
+            if (resolve == null) return 1;
+            double total = 0;
+            for (long r = 0; r < criteria.Height; r++)
+            for (int c = 0; c < criteria.Width; c++)
+            {
+                double? cell;
+                try { cell = resolve(new TableCellAddress(criteria.Row + r, criteria.Column + c).ToString()); }
+                catch (FormulaError e) when (e.Message is "#DIV/0!" or "#VALUE!" or "#NUM!") { continue; }
+                if (cell is not double n || double.IsNaN(n) || !Compare(n, op, threshold)) continue;
+                if (count) { total++; continue; }
+                var amount = values == criteria ? n : resolve(new TableCellAddress(values.Row + r, values.Column + c).ToString());
+                if (amount is double v && !double.IsNaN(v)) total = Check(total + v);
+            }
+            return total;
         }
 
         private double Aggregate(string name)

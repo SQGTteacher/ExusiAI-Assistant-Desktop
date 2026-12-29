@@ -138,6 +138,70 @@ public sealed class WorkbookEditsTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public void ConditionsRoundAndRecalculateAcrossHistoryAndSave()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "conditions.xlsx");
+            const string ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Add(string name, string xml)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(xml);
+                }
+                Add("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='urn:rel'><sheets><sheet name='S' r:id='s'/></sheets></workbook>");
+                Add("xl/_rels/workbook.xml.rels", "<Relationships><R Id='s' Type='t/worksheet' Target='s.xml'/></Relationships>");
+                Add("xl/s.xml", $"<worksheet xmlns='{ns}'><sheetData/></worksheet>");
+            }
+            var book = new WorkbookEdits(path);
+            book.Set("S", "A1", "60", true);
+            book.Set("S", "A2", "59", true);
+            book.Set("S", "A3", "95", true);
+            book.Set("S", "B1", "10", true);
+            book.Set("S", "B2", "30", true);
+            book.Set("S", "B3", "15", true);
+            void Check(string key, string formula, string expected)
+            {
+                book.SetFormula("S", key, formula);
+                Assert.Equal(expected, book.Display("S", key));
+            }
+            Check("C1", "=COUNTIF($A$1:A4,\">=60\")", "2");
+            Check("C2", "=SUMIF(A1:A4,\">=60\",B1:B4)", "25");
+            Check("C3", "=IF(C1<>0,ROUND(C2/C1,0),1/0)", "13");
+            Check("D1", "=IF(0,IF(1,D1,1/0),ROUND(-1.005,2))", "-1.01");
+            Check("D2", "=ROUND(-125,-1)", "-130");
+            Check("D3", "=IF(A1=60,IF(A2<60,1,0),0)", "1");
+            Check("D4", "=COUNTIF(A1:A3,A2)", "1");
+            Check("D5", "=SUMIF(A1:A3,\"<60\")", "59");
+            Check("D6", "=IF(1,1/0,0)", "#DIV/0!");
+            Check("D7", "=IF(0,D7,42)", "42");
+            Check("D8", "=IF(1,D8,42)", "#CYCLE!");
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=IF(1,1,2+)"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=SUMIF(A1:A2,1,B1:B3)"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=COUNTIF(A1:A3,\"abc\")"));
+            Assert.Equal("-1.01", book.Display("S", "D1"));
+            book.Set("S", "A2", "61", true);
+            Assert.Equal("18", book.Display("S", "C3"));
+            book.Undo();
+            Assert.Equal("13", book.Display("S", "C3"));
+            book.Redo();
+            book.Save();
+            var copy = new WorkbookEdits(path);
+            Assert.Equal("18", copy.Display("S", "C3"));
+            Assert.Equal("=COUNTIF($A$1:A4,\">=60\")", copy.Get("S", "C1").Value);
+            using var archive = ZipFile.OpenRead(path);
+            using var stream = archive.GetEntry("xl/s.xml")!.Open();
+            XNamespace n = ns;
+            var node = XDocument.Load(stream).Descendants(n + "c").Single(c => (string?)c.Attribute("r") == "C3");
+            Assert.Equal("18", node.Element(n + "v")!.Value);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]
