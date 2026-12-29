@@ -128,7 +128,12 @@ public sealed partial class WorkbookEdits
                     type is not ("n" or "s" or "inlineStr") || node.Attribute("cm") != null ||
                     node.Attribute("vm") != null ? "特殊类型" : "";
                 if (rich != null) value = type == "s" ? shared[int.Parse(value, CultureInfo.InvariantCulture)] : Text(rich);
-                if (formula != null) value = "=" + formula.Value;
+                if (formula != null)
+                {
+                    value = "=" + formula.Value;
+                    if (formula.HasAttributes || node.Attribute("cm") != null || node.Attribute("vm") != null)
+                        specialFormulas.Add(key);
+                }
                 var cell = new Cell(address, value, type == "n" && value.Length > 0, reason);
                 if ((int?)node.Attribute("s") is int explicitId) styleIds[key] = explicitId;
                 originals.Add(key, cell);
@@ -172,6 +177,32 @@ public sealed partial class WorkbookEdits
                 var styles = changes.Values.Any(c => c.Style != null)
                     ? new XDocument(parts["xl/styles.xml"]) : null;
                 var cache = new Dictionary<(int, Appearance), int>();
+                if (changes.Any(p => p.Value.Locked == "公式" || originals.GetValueOrDefault(p.Key)?.Locked == "公式"))
+                {
+                    // The previous dependency order is no longer valid. Excel rebuilds this optional part.
+                    var rels = new XDocument(parts["xl/_rels/workbook.xml.rels"]);
+                    var chains = rels.Root!.Elements().Where(e =>
+                        ((string?)e.Attribute("Type"))?.EndsWith("/calcChain", StringComparison.Ordinal) == true).ToArray();
+                    if (chains.Length > 0)
+                    {
+                        XDocument types;
+                        using (var stream = zip.GetEntry("[Content_Types].xml")!.Open())
+                            types = XDocument.Load(stream, LoadOptions.PreserveWhitespace);
+                        foreach (var chain in chains)
+                        {
+                            var target = (string)chain.Attribute("Target")!;
+                            var part = target.StartsWith('/') ? target[1..] : "xl/" + target;
+                            var entry = zip.GetEntry(part);
+                            if (entry == null || !entry.Name.Equals("calcChain.xml", StringComparison.OrdinalIgnoreCase))
+                                throw new InvalidDataException("不支持的计算链路径，未保存。");
+                            entry.Delete();
+                            types.Root!.Elements().Where(e => (string?)e.Attribute("PartName") == "/" + part).Remove();
+                            chain.Remove();
+                        }
+                        Write("[Content_Types].xml", types);
+                        Write("xl/_rels/workbook.xml.rels", rels);
+                    }
+                }
                 var bySheet = changes.ToLookup(p => p.Key.Item1);
                 foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet)).Concat(regions.Keys).Distinct())
                 {
@@ -193,7 +224,17 @@ public sealed partial class WorkbookEdits
                             node.SetAttributeValue("s", index);
                         }
                         var old = originals.GetValueOrDefault(pair.Key);
-                        if (old == null ? cell.Value.Length == 0 : old.Value == cell.Value && old.Numeric == cell.Numeric)
+                        if (cell.Locked == "公式")
+                        {
+                            node.Elements(Ns + "is").Remove();
+                            node.Elements(Ns + "v").Remove();
+                            node.Elements(Ns + "f").Remove();
+                            node.Attribute("t")?.Remove();
+                            node.AddFirst(new XElement(Ns + "f", cell.Value[1..]));
+                            continue;
+                        }
+                        if (old?.Locked == "公式") node.Elements(Ns + "f").Remove();
+                        if (old == null ? cell.Value.Length == 0 : old.Locked != "公式" && old.Value == cell.Value && old.Numeric == cell.Numeric)
                             continue;
                         if (cell.Value.Length == 0)
                         {
@@ -209,6 +250,9 @@ public sealed partial class WorkbookEdits
                             new XElement(Ns + "is", new XElement(Ns + "t",
                                 new XAttribute(XNamespace.Xml + "space", "preserve"), EncodeText(cell.Value))));
                     }
+                    if (group.Any(p => p.Value.Locked == "公式" || originals.GetValueOrDefault(p.Key)?.Value != p.Value.Value ||
+                        originals.GetValueOrDefault(p.Key)?.Numeric != p.Value.Numeric))
+                        RefreshFormulaValues(name, map);
                     WriteSizes(name, doc);
                     WriteMerges(name, doc);
                     Write(path, doc);

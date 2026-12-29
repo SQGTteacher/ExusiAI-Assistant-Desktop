@@ -222,7 +222,7 @@ internal sealed partial class WorkbookEditorWindow
                 var slot = new Slot(owner.book.Get(sheet, start.ToString()), style);
                 dc.DrawRectangle(selected ? SystemColors.HighlightBrush : slot.Fill,
                     new Pen(style.Border == true ? Brushes.Black : Brushes.LightGray, 1), area);
-                var text = new FormattedText(slot.Text, System.Globalization.CultureInfo.CurrentCulture,
+                var text = new FormattedText(owner.book.Display(sheet, start.ToString()), System.Globalization.CultureInfo.CurrentCulture,
                     System.Windows.FlowDirection.LeftToRight, new Typeface(slot.Face, FontStyles.Normal, slot.Weight, FontStretches.Normal),
                     slot.Points, selected ? SystemColors.HighlightTextBrush : slot.Ink, VisualTreeHelper.GetDpi(grid).PixelsPerDip)
                     { MaxTextWidth = Math.Max(1, area.Width - 10), TextAlignment = slot.Alignment };

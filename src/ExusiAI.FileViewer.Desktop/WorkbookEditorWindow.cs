@@ -23,14 +23,24 @@ internal sealed partial class WorkbookEditorWindow : Window
         SelectionUnit = DataGridSelectionUnit.Cell, EnableColumnVirtualization = true,
         HeadersVisibility = DataGridHeadersVisibility.Column, ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader
     };
+    private readonly TextBox formula = new() { Name = "FormulaInput", Padding = new Thickness(5), MaxLength = 8193,
+        ToolTip = "输入 =SUM(A1:A5) 等公式，回车应用，Esc 取消。清空原公式可删除。" };
+    private bool updatingFormula, pendingFormula;
+    private string formulaAddress = "";
     private bool saving;
     private string current = "";
     private const int HeightBlock = 200, WidthBlock = 32;
     internal string? SavedPath { get; private set; }
 
-    private sealed class Slot(WorkbookEdits.Cell cell, WorkbookEdits.Appearance style)
+    private sealed class Slot(WorkbookEdits.Cell cell, WorkbookEdits.Appearance style) : System.ComponentModel.INotifyPropertyChanged
     {
+        public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
         public string Text { get; set; } = cell.Value;
+        public void Update(string value)
+        {
+            Text = value;
+            PropertyChanged?.Invoke(this, new(nameof(Text)));
+        }
         public Brush Ink => ColorBrush(style.Ink, Brushes.Black);
         public Brush Fill => ColorBrush(style.Fill, cell.Locked.Length == 0 ? Brushes.White : Brushes.Gainsboro);
         public FontWeight Weight => style.Bold == true ? FontWeights.Bold : FontWeights.Normal;
@@ -50,13 +60,24 @@ internal sealed partial class WorkbookEditorWindow : Window
         public long Number => number;
         public TableCellAddress At(int index) => new(number, origin() + index);
         private readonly Dictionary<int, Slot> cache = new();
+        public void Recalculate()
+        {
+            foreach (var (index, slot) in cache)
+            {
+                var key = new TableCellAddress(number, index).ToString();
+                if (model.Get(name, key).Locked == "公式") slot.Update(model.Display(name, key));
+            }
+        }
         public Slot this[int index]
         {
             get
             {
                 var key = new TableCellAddress(number, index).ToString();
                 if (!cache.TryGetValue(index, out var slot))
+                {
                     cache[index] = slot = new Slot(model.Get(name, key), model.Look(name, key));
+                    slot.Text = model.Display(name, key);
+                }
                 return slot;
             }
         }
@@ -76,7 +97,28 @@ internal sealed partial class WorkbookEditorWindow : Window
         DockPanel.SetDock(note, Dock.Bottom);
         body.Children.Add(bar);
         body.Children.Add(note);
+        var fx = new DockPanel { Margin = new Thickness(3) };
+        DockPanel.SetDock(fx, Dock.Top);
+        fx.Children.Add(new TextBlock { Text = "ƒx  ", FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
+        var apply = new Button { Content = "应用公式", Padding = new Thickness(10, 3, 10, 3) };
+        DockPanel.SetDock(apply, Dock.Right);
+        fx.Children.Add(apply);
+        fx.Children.Add(formula);
+        body.Children.Add(fx);
         body.Children.Add(grid);
+        formula.TextChanged += (_, _) => { if (!updatingFormula) pendingFormula = true; };
+        formula.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { e.Handled = true; ReadFormula(); }
+            if (e.Key == Key.Enter) { e.Handled = true; Commit(); }
+        };
+        apply.Click += (_, _) => Commit();
+        formula.PreviewGotKeyboardFocus += (_, e) =>
+        {
+            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))
+                e.Handled = true;
+        };
+        grid.PreviewGotKeyboardFocus += (_, e) => { if (pendingFormula && !ApplyFormula()) e.Handled = true; };
         void Add(string label, Action run)
         {
             var b = new Button { Content = label, Margin = new Thickness(3), Padding = new Thickness(8, 4, 8, 4) };
@@ -128,11 +170,11 @@ internal sealed partial class WorkbookEditorWindow : Window
         grid.Columns.Add(new DataGridTextColumn { Header = "#", Width = 75, IsReadOnly = true, Binding = new Binding("Number") });
         WireLayout();
         grid.FrozenColumnCount = 1;
-        grid.CurrentCellChanged += (_, _) => { if (grid.CurrentCell.Item is Line) address.Text = Position.ToString(); };
+        grid.CurrentCellChanged += (_, _) => { if (grid.CurrentCell.Item is Line && !pendingFormula) { address.Text = Position.ToString(); ReadFormula(); } };
         grid.BeginningEdit += (_, e) =>
         {
             var locked = book.Get(current, Position.ToString()).Locked;
-            if (locked != "") { e.Cancel = true; note.Text = locked + "，只读"; }
+            if (locked != "") { e.Cancel = true; note.Text = locked == "公式" ? "请在上方公式栏编辑普通公式。" : locked + "，只读"; }
         };
         grid.PreparingCellForEdit += (_, e) => { if (e.EditingElement is TextBox t) t.AcceptsReturn = true; };
         grid.CellEditEnding += (_, e) =>
@@ -146,8 +188,13 @@ internal sealed partial class WorkbookEditorWindow : Window
             try
             {
                 var numeric = kind.SelectedIndex == 2 || (kind.SelectedIndex == 0 && WorkbookEdits.IsNumber(input.Text));
-                book.Set(current, key, input.Text, numeric);
-                line[first + index].Text = input.Text;
+                if (kind.SelectedIndex == 0 && input.Text.StartsWith('='))
+                    book.SetFormula(current, key, input.Text);
+                else
+                    book.Set(current, key, input.Text, numeric);
+                line[first + index].Update(book.Display(current, key));
+                foreach (var row in lines) row.Recalculate();
+                ReadFormula();
                 overlay?.InvalidateVisual();
                 Status();
             }
@@ -182,10 +229,39 @@ internal sealed partial class WorkbookEditorWindow : Window
         };
     }
 
-    private bool Commit() => grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true);
+    private void ReadFormula()
+    {
+        if (current == "") return;
+        formulaAddress = Position.ToString();
+        updatingFormula = true;
+        formula.Text = book.Get(current, formulaAddress).Value;
+        formula.IsReadOnly = grid.CurrentCell.Item is not Line || grid.Columns.IndexOf(grid.CurrentCell.Column) < 1 ||
+            !book.CanEditFormula(current, formulaAddress);
+        updatingFormula = pendingFormula = false;
+    }
+
+    private bool ApplyFormula()
+    {
+        if (!pendingFormula) return true;
+        try
+        {
+            book.SetFormula(current, formulaAddress, formula.Text);
+            pendingFormula = false;
+            foreach (var row in lines) row.Recalculate();
+            if (TableCellAddress.TryParse(formulaAddress, out var at))
+                lines[(int)(at.Row - top)][at.Column].Update(book.Display(current, formulaAddress));
+            overlay?.InvalidateVisual();
+            ReadFormula();
+            Status();
+            return true;
+        }
+        catch (Exception ex) { note.Text = $"{formulaAddress} · {ex.Message} 按 Esc 取消。"; return false; }
+    }
+
+    private bool Commit() => ApplyFormula() && grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true);
     private TableCellAddress Position => grid.CurrentCell.Item is Line line ?
         line.At(Math.Max(0, grid.Columns.IndexOf(grid.CurrentCell.Column) - 1)) : new(Math.Max(1, top), Math.Max(1, first));
-    private void Status() => note.Text = $"已修改 {book.Count} 项 · 选区内按 Alt 拖动填充 · 双击或 F2 编辑 · 显示原始值，公式由 Excel 重算";
+    private void Status() => note.Text = $"已修改 {book.Count} 项 · 选区内按 Alt 拖动填充 · 双击或 F2 编辑 · ƒx 输入 =SUM(A1:A5) 后回车 · Esc 取消";
     private void Locate()
     {
         if (TableCellAddress.TryParse(address.Text, out var pos) && pos.Row <= 1048576 && pos.Column <= 16384) ShowBlock(pos, true);
@@ -214,6 +290,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         grid.CurrentCell = new DataGridCellInfo(item, col);
         if (!grid.SelectedCells.Contains(grid.CurrentCell)) grid.SelectedCells.Add(grid.CurrentCell);
         if (grid.IsLoaded) grid.ScrollIntoView(item, col);
+        ReadFormula();
         address.Text = pos.ToString();
         Status();
     }

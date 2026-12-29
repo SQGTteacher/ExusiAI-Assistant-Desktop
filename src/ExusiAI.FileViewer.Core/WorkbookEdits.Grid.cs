@@ -44,14 +44,14 @@ public sealed partial class WorkbookEdits
         return cell;
     }
 
-    private void Apply(string sheet, IEnumerable<Cell> edits)
+    private void Apply(string sheet, IEnumerable<Cell> edits, bool formulaEdit = false)
     {
         var result = changes;
         foreach (var cell in edits)
         {
             var key = (sheet, cell.Address);
             var current = Get(sheet, cell.Address);
-            if (current.Locked.Length > 0) throw new InvalidOperationException($"{cell.Address}：{current.Locked}");
+            if (current.Locked.Length > 0 && !(formulaEdit && current.Locked == "公式")) throw new InvalidOperationException($"{cell.Address}：{current.Locked}");
             if (cell == current) continue;
             var original = originals.GetValueOrDefault(key) ?? new Cell(cell.Address, "", false, "");
             result = cell == original ? result.Remove(key) : result.SetItem(key, cell);
@@ -61,6 +61,7 @@ public sealed partial class WorkbookEdits
             throw new InvalidDataException("编辑内容超过上限。");
         Remember();
         changes = result;
+        results.Clear();
     }
 
     private void Remember()
@@ -76,6 +77,7 @@ public sealed partial class WorkbookEdits
         redo.Push(new(changes, sizes, regions));
         (changes, sizes, regions) = undo[^1];
         undo.RemoveAt(undo.Count - 1);
+        results.Clear();
     }
 
     public void Redo()
@@ -83,6 +85,7 @@ public sealed partial class WorkbookEdits
         if (!redo.TryPop(out var state)) return;
         undo.Add(new(changes, sizes, regions));
         (changes, sizes, regions) = state;
+        results.Clear();
     }
 
     public static bool IsNumber(string value) => value.Length <= 16 && value.Count(char.IsAsciiDigit) <= 15 &&

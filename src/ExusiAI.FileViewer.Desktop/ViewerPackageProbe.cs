@@ -163,6 +163,14 @@ internal static class ViewerPackageProbe
                     input.Text = "标题测试";
                     Require(cells.CommitEdit(DataGridEditingUnit.Cell, true) && cells.CommitEdit(DataGridEditingUnit.Row, true) &&
                         reopened.Get("课表", "A1").Value == "标题测试", "XLSX edit did not commit.");
+                    var fx = ((DockPanel)window.Content).Children.OfType<DockPanel>().Single();
+                    var editor = fx.Children.OfType<TextBox>().Single();
+                    cells.CurrentCell = new DataGridCellInfo(cells.Items[10], cells.Columns[10]);
+                    editor.Text = "=SUM(I8:I9)";
+                    fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    window.UpdateLayout();
+                    Require(reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
+                        "Formula bar did not commit the sum.");
                     void ClickLayout(string caption)
                     {
                         var button = ((DockPanel)window.Content).Children.OfType<WrapPanel>().Single()
@@ -181,7 +189,7 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
-                    for (int i = 0; i < 4 && reopened.Count > 0; i++) reopened.Undo();
+                    for (int i = 0; i < 5 && reopened.Count > 0; i++) reopened.Undo();
                     window.Close();
                 }
             });
