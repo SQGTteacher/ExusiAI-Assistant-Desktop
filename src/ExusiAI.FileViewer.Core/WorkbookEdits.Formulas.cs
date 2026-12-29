@@ -6,6 +6,7 @@ namespace ExusiAI.FileViewer.Core;
 
 public sealed partial class WorkbookEdits
 {
+    private const int MaxRangeCells = 50000;
     private readonly HashSet<(string, string)> specialFormulas = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<(string, string), double> results = new();
 
@@ -198,7 +199,7 @@ public sealed partial class WorkbookEdits
             var b = Take(':') ? Address() ?? throw Invalid() : a;
             var height = Math.Abs(a.Row - b.Row) + 1;
             var width = Math.Abs(a.Column - b.Column) + 1;
-            if (height * width > 50000) throw new InvalidDataException("单个引用区域最多 5 万格。");
+            if (height * width > MaxRangeCells) throw new InvalidDataException("单个引用区域最多 5 万格。");
             return (Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column), height, width);
         }
 
@@ -272,7 +273,7 @@ public sealed partial class WorkbookEdits
                 if (a is { } first && Take(':'))
                 {
                     var last = Address() ?? throw Invalid();
-                    if ((Math.Abs(last.Row - first.Row) + 1) * (Math.Abs(last.Column - first.Column) + 1) > 50000)
+                    if ((Math.Abs(last.Row - first.Row) + 1) * (Math.Abs(last.Column - first.Column) + 1) > MaxRangeCells)
                         throw new InvalidDataException("单个引用区域最多 5 万格。");
                     if (read != null)
                         for (long r = Math.Min(first.Row, last.Row); r <= Math.Max(first.Row, last.Row); r++)
@@ -325,7 +326,9 @@ public sealed partial class WorkbookEdits
     private double Evaluate(string sheet, string address)
     {
         var stack = new HashSet<string>();
-        int remaining = 100000;
+        // A full SUMIF reads both areas. Reserve additional reads for the
+        // formula itself, its criterion and surrounding scalar expressions.
+        int remaining = 2 * MaxRangeCells + 1024;
         double? Read(string key)
         {
             if (--remaining < 0 || stack.Count >= 32) throw new FormulaError("#LIMIT!");

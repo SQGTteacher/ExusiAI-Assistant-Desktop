@@ -198,6 +198,13 @@ public sealed class WorkbookEditsTests
             XNamespace n = ns;
             var node = XDocument.Load(stream).Descendants(n + "c").Single(c => (string?)c.Attribute("r") == "C3");
             Assert.Equal("18", node.Element(n + "v")!.Value);
+
+            // Every row matches and only the very last sum cell is non-blank.
+            book.Set("S", "F1", "1", true);
+            book.Fill("S", new(1, 6), new(1, 6), new(50000, 6));
+            book.Set("S", "G50000", "73", true);
+            Check("H1", "=SUMIF(F1:F50000,F1,G1:G50000)", "73");
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "H1", "=SUMIF(F1:F50001,1)"));
         }
         finally { root.Delete(true); }
     }
