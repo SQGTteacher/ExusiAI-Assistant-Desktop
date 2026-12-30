@@ -14,7 +14,7 @@ internal sealed partial class WorkbookEditorWindow : Window
     private readonly WorkbookEdits book;
     private readonly ComboBox sheet = new() { MinWidth = 128, MaxWidth = 220 };
     private readonly ComboBox kind = new() { ItemsSource = new[] { "自动", "文本", "数字" }, SelectedIndex = 0 };
-    private readonly TextBox address = new() { Width = 86, ToolTip = "输入地址后回车" };
+    private readonly TextBox address = new() { Width = 86, ToolTip = "输入地址或区域（B2:D10）后回车" };
     private readonly TextBlock note = new() { Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap };
     private readonly DataGrid grid = new()
     {
@@ -320,8 +320,20 @@ internal sealed partial class WorkbookEditorWindow : Window
     }
     private void Locate()
     {
-        if (TableCellAddress.TryParse(address.Text, out var pos) && pos.Row <= 1048576 && pos.Column <= 16384) ShowBlock(pos, true);
-        else note.Text = "请输入有效地址，如 B12。";
+        try
+        {
+            var (a, b) = WorkbookEdits.ParseSelection(address.Text);
+            ShowBlock(a, true);
+            if (a == b) return;
+            AppendRows((int)(b.Row - top + 1) - lines.Count);
+            AppendColumns(b.Column - first + 2 - grid.Columns.Count);
+            grid.SelectedCells.Clear();
+            for (long r = a.Row; r <= b.Row; r++)
+            for (int c = a.Column; c <= b.Column; c++)
+                grid.SelectedCells.Add(new DataGridCellInfo(lines[(int)(r - top)], grid.Columns[c - first + 1]));
+            address.Text = $"{a}:{b}";
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
     }
     private void Shift(int rows, int cols) => ShowBlock(new(Math.Clamp(Position.Row + rows, 1, 1048576),
         Math.Clamp(Position.Column + cols, 1, 16384)), true);

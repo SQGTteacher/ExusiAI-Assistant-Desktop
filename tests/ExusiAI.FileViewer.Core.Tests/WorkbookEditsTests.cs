@@ -337,6 +337,17 @@ public sealed class WorkbookEditsTests
         Assert.Equal("=SUM($A$1", WorkbookEdits.CycleReference("=SUM(A1", 7, 0)?.Text);
     }
 
+    [Fact]
+    public void SelectAcrossInitialGridBounds()
+    {
+        var (a, b) = WorkbookEdits.ParseSelection(" ag201 : AF199 ");
+        Assert.Equal("AF199", a.ToString());
+        Assert.Equal("AG201", b.ToString());
+        Assert.Throws<InvalidDataException>(() => WorkbookEdits.ParseSelection("A1:A5001"));
+        Assert.Throws<InvalidDataException>(() => WorkbookEdits.ParseSelection("A1:XFD1"));
+        Assert.Throws<InvalidDataException>(() => WorkbookEdits.ParseSelection("A1:B2:C3"));
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]
