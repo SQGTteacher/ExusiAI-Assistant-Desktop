@@ -524,7 +524,7 @@ public sealed partial class WorkbookEdits
         Apply(sheet, [cell with { Value = string.Join("\"", segments), Numeric = false, Locked = "公式" }], true);
     }
 
-    private double Evaluate(string sheet, string address)
+    private double Evaluate(string sheet, string address, Func<int, bool>? spend = null)
     {
         var stack = new HashSet<(string, string)>();
         static (string Sheet, string Address) Target(string owner, string key)
@@ -537,13 +537,14 @@ public sealed partial class WorkbookEdits
         int remaining = 2 * MaxRangeCells + 1024;
         double? Read(string owner, string key)
         {
-            if (--remaining < 0 || stack.Count >= 32) throw new FormulaError("#LIMIT!");
+            if (spend?.Invoke(1) == false || --remaining < 0 || stack.Count >= 32) throw new FormulaError("#LIMIT!");
             var id = Target(owner, key);
             if (results.TryGetValue(id, out var cached)) return cached;
             var cell = changes.GetValueOrDefault(id) ?? originals.GetValueOrDefault(id);
             if (cell == null) return null;
             if (cell.Locked == "公式")
             {
+                if (spend?.Invoke(cell.Value.Length) == false) throw new FormulaError("#LIMIT!");
                 if (specialFormulas.Contains(id)) throw new FormulaError("#N/A");
                 if (!stack.Add(id)) throw new FormulaError("#CYCLE!");
                 try
