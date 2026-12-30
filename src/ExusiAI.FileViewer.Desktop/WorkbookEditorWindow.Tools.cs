@@ -35,4 +35,17 @@ internal sealed partial class WorkbookEditorWindow
         }
         catch (Exception ex) { note.Text = ex.Message; }
     }
+
+    private void FillSelected(bool right)
+    {
+        try
+        {
+            if (grid.SelectedCells.Count > 50000) { note.Text = "一次最多填充 5 万格。"; return; }
+            var selected = SelectedPositions();
+            if (selected.Length != grid.SelectedCells.Count) { note.Text = "请排除行号列。"; return; }
+            book.FillSelection(current, selected, right);
+            ShowBlock(Position);
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+    }
 }

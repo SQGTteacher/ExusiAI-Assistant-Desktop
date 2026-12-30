@@ -56,4 +56,17 @@ public sealed partial class WorkbookEdits
         if (targets.Length > 50000) throw new InvalidDataException("一次最多清空 5 万格。");
         Apply(sheet, targets.Select(p => Get(sheet, p.ToString()) with { Value = "", Numeric = false }));
     }
+
+    public void FillSelection(string sheet, IEnumerable<TableCellAddress> selection, bool right)
+    {
+        var cells = selection.Distinct().Take(50001).ToArray();
+        if (cells.Length is < 2 or > 50000) throw new InvalidDataException("请选择 2 至 50000 格。");
+        var a = new TableCellAddress(cells.Min(p => p.Row), cells.Min(p => p.Column));
+        var b = new TableCellAddress(cells.Max(p => p.Row), cells.Max(p => p.Column));
+        if ((b.Row - a.Row + 1) * (b.Column - a.Column + 1) != cells.Length)
+            throw new InvalidDataException("请选择连续矩形。");
+        if (right ? a.Column == b.Column : a.Row == b.Row)
+            throw new InvalidDataException(right ? "向右填充至少需要两列。" : "向下填充至少需要两行。");
+        Fill(sheet, a, right ? new(b.Row, a.Column) : new(a.Row, b.Column), b);
+    }
 }

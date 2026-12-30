@@ -178,6 +178,8 @@ internal sealed partial class WorkbookEditorWindow : Window
         bar.Children.Add(kind);
         Add("粘贴", Paste);
         Add("清空内容", ClearSelected);
+        Add("向下填充", () => FillSelected(false));
+        Add("向右填充", () => FillSelected(true));
         Add("撤销", () => History(false));
         Add("重做", () => History(true));
         Add("加粗", () => Format(new(Bold: true)));
@@ -217,6 +219,12 @@ internal sealed partial class WorkbookEditorWindow : Window
         grid.PreviewKeyDown += (_, e) =>
         {
             if (saving || Keyboard.FocusedElement is TextBox) return;
+            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D or Key.R)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat && Commit()) FillSelected(e.Key == Key.R);
+                return;
+            }
             if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None)
             {
                 e.Handled = true;
