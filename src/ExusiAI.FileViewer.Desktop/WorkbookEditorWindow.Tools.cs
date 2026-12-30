@@ -55,10 +55,33 @@ internal sealed partial class WorkbookEditorWindow
     private readonly CheckBox matchCase = new() { Content = "区分大小写" };
     private readonly CheckBox formulas = new() { Content = "含公式原文", IsChecked = true };
 
+    private readonly TextBox replacement = new() { Width = 155, ToolTip = "替换为，留空则删除匹配文本", MaxLength = 32767 };
+
+    private void ReplaceMatches(bool all)
+    {
+        if (!Commit()) return;
+        if (query.Text.Length == 0) { OpenSearch(); return; }
+        if (all && MessageBox.Show(this, $"在「{current}」中替换全部匹配文本？数值、公式和只读格将跳过。",
+            "替换全部", MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
+        if (!all && (grid.CurrentCell.Item is not Line || grid.Columns.IndexOf(grid.CurrentCell.Column) < 1))
+        { note.Text = "请先选中数据单元格。"; return; }
+        try
+        {
+            var changed = book.ReplaceText(current, query.Text, replacement.Text, exact.IsChecked == true,
+                matchCase.IsChecked == true, all ? null : Position);
+            if (changed > 0) ShowBlock(Position);
+            note.Text = changed == 0 ? "没有可替换的匹配文本。" : $"已替换 {changed} 格，可撤销。";
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+    }
+
     private void SetupSearch(DockPanel body)
     {
-        DockPanel.SetDock(search, Dock.Top);
-        body.Children.Add(search);
+        var strip = new ScrollViewer { Content = search, HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        strip.SetBinding(VisibilityProperty, new System.Windows.Data.Binding("Visibility") { Source = search });
+        DockPanel.SetDock(strip, Dock.Top);
+        body.Children.Add(strip);
         search.Children.Add(query);
         search.Children.Add(exact);
         search.Children.Add(matchCase);
@@ -71,11 +94,15 @@ internal sealed partial class WorkbookEditorWindow
         }
         ButtonFor("上一处", () => Find(true));
         ButtonFor("下一处", () => Find(false));
+        search.Children.Add(new TextBlock { Text = "替换为", VerticalAlignment = VerticalAlignment.Center });
+        search.Children.Add(replacement);
+        ButtonFor("替换当前", () => ReplaceMatches(false));
+        ButtonFor("替换全部", () => ReplaceMatches(true));
         ButtonFor("关闭查找", CloseSearch);
         PreviewKeyDown += (_, e) =>
         {
             if (saving) return;
-            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+            if (e.Key is Key.F or Key.H && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
                 if (Commit()) OpenSearch();

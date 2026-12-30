@@ -129,6 +129,18 @@ public sealed class WorkbookEditsTests
             Assert.Null(book.FindNext("S", "hello", new(1, 1), exact: true, matchCase: true));
             Assert.Equal("B1", book.FindNext("S", "=sum", new(1, 1))?.ToString());
             Assert.Null(book.FindNext("S", "=sum", new(1, 1), formulas: false));
+            Assert.Equal(1, book.ReplaceText("S", "hello", "x", only: new(500, 26)));
+            Assert.Equal("x", book.Get("S", "Z500").Value);
+            book.Undo();
+            Assert.Equal(2, book.ReplaceText("S", "hello", "=1+1"));
+            Assert.Empty(book.Get("S", "Z500").Locked);
+            Assert.Equal("=1+1!", book.Get("S", "AA501").Value);
+            book.Undo();
+            Assert.Equal("Hello", book.Get("S", "Z500").Value);
+            Assert.Equal(0, book.ReplaceText("S", "SUM", "x"));
+            Assert.Equal(0, book.ReplaceText("S", "2", "x", exact: true));
+            Assert.Throws<InvalidDataException>(() => book.ReplaceText("S", "hello", new string('x', 32767)));
+            Assert.Equal("Hello", book.Get("S", "Z500").Value);
             Assert.Equal("14", book.Display("S", "B1"));
             Assert.Equal("14", book.Display("S", "B2"));
             Assert.Equal("-14", book.Display("S", "B3"));
