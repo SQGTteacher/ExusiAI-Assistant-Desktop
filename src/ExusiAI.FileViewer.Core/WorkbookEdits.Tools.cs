@@ -134,4 +134,19 @@ public sealed partial class WorkbookEdits
         Apply(sheet, edits);
         return edits.Count;
     }
+
+    public (string Sheet, TableCellAddress Start, TableCellAddress End) NavigationTarget(string current, string input)
+    {
+        int split = input.LastIndexOf('!');
+        var name = current;
+        if (split >= 0)
+        {
+            var prefix = input[..split].Trim();
+            if (prefix.Length >= 2 && prefix.StartsWith('\'') && prefix.EndsWith('\''))
+                prefix = prefix[1..^1].Replace("''", "'");
+            name = ResolveSheet(prefix);
+        }
+        var (a, b) = ParseSelection(input[(split + 1)..]);
+        return (name, a, b);
+    }
 }

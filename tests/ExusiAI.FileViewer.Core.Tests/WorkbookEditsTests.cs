@@ -315,6 +315,13 @@ public sealed class WorkbookEditsTests
             }
             const string other = "期中 '1'";
             var book = new WorkbookEdits(path);
+            var destination = book.NavigationTarget("A", "'期中 ''1'''!D5:B2");
+            Assert.Equal(other, destination.Sheet);
+            Assert.Equal("B2", destination.Start.ToString());
+            Assert.Equal("D5", destination.End.ToString());
+            Assert.Equal("A", book.NavigationTarget(other, "a!C3").Sheet);
+            Assert.Equal(other, book.NavigationTarget(other, "C3").Sheet);
+            Assert.Throws<InvalidDataException>(() => book.NavigationTarget("A", "missing!A1"));
             book.Set(other, "A1", "10", true);
             book.Set(other, "A2", "20", true);
             book.Set(other, "B1", "一班", false);

@@ -213,6 +213,18 @@ internal static class ViewerPackageProbe
                     cells.CurrentCell = new DataGridCellInfo(cells.Items[11], cells.Columns[11]);
                     ClickLayout("拆分单元格");
                     Require(reopened.Get("课表", "K12").Locked.Length == 0, "Unmerge did not release K12.");
+                    var toolbar = ((DockPanel)window.Content).Children.OfType<WrapPanel>().Single();
+                    var location = toolbar.Children.OfType<TextBox>().Single(t => t.Name == "WorkbookAddress");
+                    var tabs = toolbar.Children.OfType<ComboBox>().Single(t => t.Name == "WorkbookSheet");
+                    location.Text = "说明!B2:C3";
+                    ClickLayout("定位");
+                    Require(Equals(tabs.SelectedItem, "说明") && cells.SelectedCells.Count == 4,
+                        "Qualified range selection failed.");
+                    tabs.SelectedItem = "课表";
+                    window.UpdateLayout();
+                    tabs.SelectedItem = "说明";
+                    window.UpdateLayout();
+                    Require(location.Text == "B2", $"Sheet cursor not restored: {location.Text}");
                 }
                 finally
                 {
