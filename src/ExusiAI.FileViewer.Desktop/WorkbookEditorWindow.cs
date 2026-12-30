@@ -97,6 +97,9 @@ internal sealed partial class WorkbookEditorWindow : Window
         DockPanel.SetDock(note, Dock.Bottom);
         body.Children.Add(bar);
         body.Children.Add(note);
+        DockPanel.SetDock(summary, Dock.Bottom);
+        body.Children.Add(summary);
+        grid.SelectedCellsChanged += (_, _) => QueueSummary();
         var fx = new DockPanel { Margin = new Thickness(3) };
         DockPanel.SetDock(fx, Dock.Top);
         fx.Children.Add(new TextBlock { Text = "ƒx  ", FontWeight = FontWeights.Bold, VerticalAlignment = VerticalAlignment.Center });
@@ -310,7 +313,11 @@ internal sealed partial class WorkbookEditorWindow : Window
     private bool Commit() => ApplyFormula() && grid.CommitEdit(DataGridEditingUnit.Cell, true) && grid.CommitEdit(DataGridEditingUnit.Row, true);
     private TableCellAddress Position => grid.CurrentCell.Item is Line line ?
         line.At(Math.Max(0, grid.Columns.IndexOf(grid.CurrentCell.Column) - 1)) : new(Math.Max(1, top), Math.Max(1, first));
-    private void Status() => note.Text = $"已修改 {book.Count} 项 · 选区内按 Alt 拖动填充 · 双击或 F2 编辑 · ƒx 输入 =SUM(A1:A5) 后回车 · Esc 取消";
+    private void Status()
+    {
+        QueueSummary();
+        note.Text = $"已修改 {book.Count} 项 · 选区内按 Alt 拖动填充 · 双击或 F2 编辑 · ƒx 输入 =SUM(A1:A5) 后回车 · Esc 取消";
+    }
     private void Locate()
     {
         if (TableCellAddress.TryParse(address.Text, out var pos) && pos.Row <= 1048576 && pos.Column <= 16384) ShowBlock(pos, true);
@@ -410,7 +417,7 @@ internal sealed partial class WorkbookEditorWindow : Window
             ShowBlock(pos);
         }
         catch (Exception ex) { note.Text = ex.Message; }
-        finally { saving = false; IsEnabled = true; }
+        finally { saving = false; IsEnabled = true; QueueSummary(); }
     }
 
     private async Task SaveAsync(bool copy)
@@ -434,7 +441,7 @@ internal sealed partial class WorkbookEditorWindow : Window
             SavedPath = target ?? book.FilePath;
         }
         catch (Exception ex) when (ex is not OutOfMemoryException) { note.Text = $"保存失败：{ex.Message}"; }
-        finally { saving = false; IsEnabled = true; }
+        finally { saving = false; IsEnabled = true; QueueSummary(); }
         if (SavedPath != null) Close();
     }
 }

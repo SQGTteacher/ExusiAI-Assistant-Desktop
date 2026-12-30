@@ -99,6 +99,8 @@ public sealed class WorkbookEditsTests
             book.SetFormula("S", "B1", "=sum($a$1:A4,2*3)");
             book.SetFormula("S", "B2", "=AVERAGE(A1:A4)+MIN(A1:A4)+MAX(A1:A4)+COUNT(A1:A4)");
             book.SetFormula("S", "B3", "=-(B1+B2)/2");
+            var summary = book.SelectionSummary("S", [new(1, 1), new(1, 2), new(3, 1), new(4, 1)]);
+            Assert.Equal("选中 4 格 · 数值 2 · 合计 16 · 平均 8 · 最小 2 · 最大 14", summary);
             Assert.Equal("14", book.Display("S", "B1"));
             Assert.Equal("14", book.Display("S", "B2"));
             Assert.Equal("-14", book.Display("S", "B3"));
