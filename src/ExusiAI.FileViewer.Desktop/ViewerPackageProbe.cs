@@ -196,6 +196,15 @@ internal static class ViewerPackageProbe
                         button.RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                         window.UpdateLayout();
                     }
+                    cells.ScrollIntoView(cells.Items[10], cells.Columns[10]);
+                    window.UpdateLayout();
+                    var countBeforeToggle = reopened.Count;
+                    ClickLayout("显示公式");
+                    Require(cells.Columns[10].GetCellContent(cells.Items[10]) is TextBlock raw && raw.Text == editor.Text,
+                        "Grid did not display the formula source.");
+                    ClickLayout("显示结果");
+                    Require(cells.Columns[10].GetCellContent(cells.Items[10]) is TextBlock calculated &&
+                        calculated.Text == "50" && reopened.Count == countBeforeToggle, "Formula result view did not recover.");
                     cells.SelectedCells.Clear();
                     cells.SelectedCells.Add(new DataGridCellInfo(cells.Items[11], cells.Columns[10]));
                     cells.SelectedCells.Add(new DataGridCellInfo(cells.Items[11], cells.Columns[11]));

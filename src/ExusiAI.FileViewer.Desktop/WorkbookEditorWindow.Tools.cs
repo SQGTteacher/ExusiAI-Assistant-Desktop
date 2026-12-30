@@ -144,4 +144,19 @@ internal sealed partial class WorkbookEditorWindow
         ShowBlock(at, true);
         note.Text = $"找到 {current} · {at}";
     }
+
+    private readonly Button formulaMode;
+    private bool showFormulas;
+
+    private string RenderValue(string name, string key) =>
+        showFormulas ? book.Get(name, key).Value : book.Display(name, key);
+
+    private void ToggleFormulas()
+    {
+        showFormulas = !showFormulas;
+        formulaMode.Content = showFormulas ? "显示结果" : "显示公式";
+        foreach (var row in lines) row.Recalculate();
+        overlay?.InvalidateVisual();
+        note.Text = showFormulas ? "正在显示公式原文，选区统计仍按计算结果。" : "已恢复显示计算结果。";
+    }
 }
