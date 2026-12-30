@@ -55,7 +55,7 @@ internal sealed partial class WorkbookEditorWindow
     private void AppendRows(int count)
     {
         while (count-- > 0 && top + lines.Count <= 1048576)
-            lines.Add(new Line(book, current, top + lines.Count, () => first));
+            lines.Add(new Line(book, current, top + lines.Count, () => first, RenderValue));
     }
 
     private void EnsureViewport()
@@ -80,7 +80,7 @@ internal sealed partial class WorkbookEditorWindow
         if (e.VerticalChange < 0 && e.VerticalOffset < 10 && top > 1)
         {
             var n = (int)Math.Min(HeightBlock, top - 1);
-            for (int j = 0; j < n; j++) lines.Insert(0, new Line(book, current, --top, () => first));
+            for (int j = 0; j < n; j++) lines.Insert(0, new Line(book, current, --top, () => first, RenderValue));
             viewer.ScrollToVerticalOffset(e.VerticalOffset + n);
         }
         if (e.HorizontalChange < 0 && e.HorizontalOffset < 150 && first > 1)
@@ -222,7 +222,7 @@ internal sealed partial class WorkbookEditorWindow
                 var slot = new Slot(owner.book.Get(sheet, start.ToString()), style);
                 dc.DrawRectangle(selected ? SystemColors.HighlightBrush : slot.Fill,
                     new Pen(style.Border == true ? Brushes.Black : Brushes.LightGray, 1), area);
-                var text = new FormattedText(owner.book.Display(sheet, start.ToString()), System.Globalization.CultureInfo.CurrentCulture,
+                var text = new FormattedText(owner.RenderValue(sheet, start.ToString()), System.Globalization.CultureInfo.CurrentCulture,
                     System.Windows.FlowDirection.LeftToRight, new Typeface(slot.Face, FontStyles.Normal, slot.Weight, FontStretches.Normal),
                     slot.Points, selected ? SystemColors.HighlightTextBrush : slot.Ink, VisualTreeHelper.GetDpi(grid).PixelsPerDip)
                     { MaxTextWidth = Math.Max(1, area.Width - 10), TextAlignment = slot.Alignment };

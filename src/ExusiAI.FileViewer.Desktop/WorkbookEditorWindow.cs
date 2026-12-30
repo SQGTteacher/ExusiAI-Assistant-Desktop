@@ -55,7 +55,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         }
     }
 
-    private sealed class Line(WorkbookEdits model, string name, long number, Func<int> origin)
+    private sealed class Line(WorkbookEdits model, string name, long number, Func<int> origin, Func<string, string, string> render)
     {
         public long Number => number;
         public TableCellAddress At(int index) => new(number, origin() + index);
@@ -65,7 +65,7 @@ internal sealed partial class WorkbookEditorWindow : Window
             foreach (var (index, slot) in cache)
             {
                 var key = new TableCellAddress(number, index).ToString();
-                if (model.Get(name, key).Locked == "公式") slot.Update(model.Display(name, key));
+                if (model.Get(name, key).Locked == "公式") slot.Update(render(name, key));
             }
         }
         public Slot this[int index]
@@ -76,7 +76,7 @@ internal sealed partial class WorkbookEditorWindow : Window
                 if (!cache.TryGetValue(index, out var slot))
                 {
                     cache[index] = slot = new Slot(model.Get(name, key), model.Look(name, key));
-                    slot.Text = model.Display(name, key);
+                    slot.Text = render(name, key);
                 }
                 return slot;
             }
@@ -163,16 +163,18 @@ internal sealed partial class WorkbookEditorWindow : Window
                 e.Handled = true;
         };
         grid.PreviewGotKeyboardFocus += (_, e) => { if (pendingFormula && !ApplyFormula()) e.Handled = true; };
-        void Add(string label, Action run)
+        Button Add(string label, Action run)
         {
             var b = new Button { Content = label, Margin = new Thickness(3), Padding = new Thickness(8, 4, 8, 4) };
             b.Click += (_, _) => { if (Commit()) run(); };
             bar.Children.Add(b);
+            return b;
         }
         bar.Children.Add(sheet);
         bar.Children.Add(address);
         Add("定位", Locate);
         Add("查找替换", OpenSearch);
+        formulaMode = Add("显示公式", ToggleFormulas);
         Add("上页", () => Shift(-HeightBlock, 0));
         Add("下页", () => Shift(HeightBlock, 0));
         Add("左移", () => Shift(0, -WidthBlock));
@@ -221,6 +223,12 @@ internal sealed partial class WorkbookEditorWindow : Window
         grid.PreviewKeyDown += (_, e) =>
         {
             if (saving || Keyboard.FocusedElement is TextBox) return;
+            if (Keyboard.Modifiers == ModifierKeys.Control && e.Key == Key.Oem3)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat && Commit()) ToggleFormulas();
+                return;
+            }
             if (Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.D or Key.R)
             {
                 e.Handled = true;
@@ -255,7 +263,7 @@ internal sealed partial class WorkbookEditorWindow : Window
                     book.SetFormula(current, key, input.Text);
                 else
                     book.Set(current, key, input.Text, numeric);
-                line[first + index].Update(book.Display(current, key));
+                line[first + index].Update(RenderValue(current, key));
                 foreach (var row in lines) row.Recalculate();
                 ReadFormula();
                 overlay?.InvalidateVisual();
@@ -321,7 +329,7 @@ internal sealed partial class WorkbookEditorWindow : Window
             pendingFormula = false;
             foreach (var row in lines) row.Recalculate();
             if (TableCellAddress.TryParse(formulaAddress, out var at))
-                lines[(int)(at.Row - top)][at.Column].Update(book.Display(current, formulaAddress));
+                lines[(int)(at.Row - top)][at.Column].Update(RenderValue(current, formulaAddress));
             overlay?.InvalidateVisual();
             ReadFormula();
             Status();
