@@ -69,4 +69,35 @@ public sealed partial class WorkbookEdits
             throw new InvalidDataException(right ? "向右填充至少需要两列。" : "向下填充至少需要两行。");
         Fill(sheet, a, right ? new(b.Row, a.Column) : new(a.Row, b.Column), b);
     }
+
+    private IEnumerable<Cell> SearchCells(string sheet, string query, bool exact, bool matchCase, bool formulas)
+    {
+        if (query.Length == 0) throw new InvalidDataException("请输入查找内容。");
+        var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var entries = sheets[sheet].Select(c => changes.GetValueOrDefault((sheet, c.Address)) ?? c)
+            .Concat(changes.Where(p => p.Key.Item1 == sheet && !originals.ContainsKey(p.Key)).Select(p => p.Value));
+        foreach (var cell in entries)
+        {
+            if (!formulas && cell.Locked == "公式") continue;
+            if (exact ? cell.Value.Equals(query, comparison) : cell.Value.Contains(query, comparison)) yield return cell;
+        }
+    }
+
+    public TableCellAddress? FindNext(string sheet, string query, TableCellAddress from, bool previous = false,
+        bool exact = false, bool matchCase = false, bool formulas = true)
+    {
+        static long Index(TableCellAddress p) => (p.Row - 1) * 16384L + p.Column - 1;
+        long best = long.MaxValue;
+        TableCellAddress? result = null;
+        foreach (var cell in SearchCells(sheet, query, exact, matchCase, formulas))
+        {
+            var at = Parse(cell.Address);
+            long distance = previous ? Index(from) - Index(at) : Index(at) - Index(from);
+            if (distance <= 0) distance += 1048576L * 16384;
+            if (distance >= best) continue;
+            result = at;
+            best = distance;
+        }
+        return result;
+    }
 }
