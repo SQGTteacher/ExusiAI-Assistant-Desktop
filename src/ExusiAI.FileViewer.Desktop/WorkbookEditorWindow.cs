@@ -112,8 +112,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         var insert = new Button { Content = "插入函数", Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(3, 0, 6, 0) };
         insert.Click += (_, _) =>
         {
-            if (grid.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox &&
-                (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))) return;
+            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true)) return;
             if (formula.IsReadOnly || functions.SelectedIndex < 0) return;
             var template = templates[functions.SelectedIndex];
             bool replace = !formula.Text.StartsWith('=') || formula.SelectionLength == formula.Text.Length;
@@ -151,13 +150,12 @@ internal sealed partial class WorkbookEditorWindow : Window
                 else note.Text = "请把光标放在单个引用中或选中它，如 A1。";
             }
             if (e.Key == Key.Escape) { e.Handled = true; ReadFormula(); }
-            if (e.Key == Key.Enter) { e.Handled = true; Commit(); }
+            if (e.Key == Key.Enter) { e.Handled = true; ConfirmFormula(); }
         };
-        apply.Click += (_, _) => Commit();
+        apply.Click += (_, _) => ConfirmFormula();
         formula.PreviewGotKeyboardFocus += (_, e) =>
         {
-            if (grid.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox &&
-                (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true)))
+            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))
                 e.Handled = true;
         };
         grid.PreviewGotKeyboardFocus += (_, e) => { if (pendingFormula && !ApplyFormula()) e.Handled = true; };
@@ -280,6 +278,15 @@ internal sealed partial class WorkbookEditorWindow : Window
         formula.IsReadOnly = grid.CurrentCell.Item is not Line || grid.Columns.IndexOf(grid.CurrentCell.Column) < 1 ||
             !book.CanEditFormula(current, formulaAddress);
         updatingFormula = pendingFormula = false;
+    }
+
+    private void ConfirmFormula()
+    {
+        if (!pendingFormula || !TableCellAddress.TryParse(formulaAddress, out var target)) return;
+        if (!Commit()) return;
+        // The previous grid editor may still own keyboard focus during a layout pass.
+        // Rebuild the selection from the actual write target, not the focused row.
+        ShowBlock(target);
     }
 
     private bool ApplyFormula()
