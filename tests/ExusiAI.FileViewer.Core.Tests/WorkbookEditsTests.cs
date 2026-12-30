@@ -113,6 +113,8 @@ public sealed class WorkbookEditsTests
             book.SetFormula("S", "E2", "=1/0");
             Assert.Equal("#DIV/0!", book.Display("S", "E1"));
             book.SetFormula("S", "E2", "");
+            book.SetFormula("S", "M3", "=" + string.Join("+", Enumerable.Repeat("IFERROR(A3,0)", 40)));
+            Assert.Equal("0", book.Display("S", "M3"));
             book.SetFormula("S", "L1", "=IFERROR(SUM(1/0,2)+3,IFERROR(6/0,17))");
             Assert.Equal("17", book.Display("S", "L1"));
             book.SetFormula("S", "L2", "=IFERROR(6/M2,L1)");

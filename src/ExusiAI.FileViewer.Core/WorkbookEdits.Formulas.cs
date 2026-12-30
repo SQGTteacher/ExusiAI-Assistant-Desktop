@@ -198,12 +198,13 @@ public sealed partial class WorkbookEdits
             if (active != null)
             {
                 cursor = start;
+                int savedDepth = depth;
                 try { value = Sum(); }
                 catch (FormulaError error) when (error.Message is "#DIV/0!" or "#VALUE!" or "#NUM!")
                 {
                     failed = true;
                 }
-                finally { cursor = end; }
+                finally { cursor = end; depth = savedDepth; }
             }
             if (!Take(',')) throw Invalid();
             if (!failed) read = null;
