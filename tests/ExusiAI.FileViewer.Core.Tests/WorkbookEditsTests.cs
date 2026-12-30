@@ -101,6 +101,12 @@ public sealed class WorkbookEditsTests
             book.SetFormula("S", "B3", "=-(B1+B2)/2");
             var summary = book.SelectionSummary("S", [new(1, 1), new(1, 2), new(3, 1), new(4, 1)]);
             Assert.Equal("选中 4 格 · 数值 2 · 合计 16 · 平均 8 · 最小 2 · 最大 14", summary);
+            book.SetFormula("S", "P1", "=100000000000000+0.25");
+            book.Set("S", "P2", "-100000000000000", true);
+            Assert.Contains($"合计 {0.25:G15}", book.SelectionSummary("S", [new(1, 16), new(2, 16)]));
+            book.SetFormula("S", "P3", "=SUM(Z1:Z50000)");
+            Assert.Contains("暂停统计", book.SelectionSummary("S", [new(1, 16), new(3, 16)]));
+            book.Undo();
             Assert.Equal("14", book.Display("S", "B1"));
             Assert.Equal("14", book.Display("S", "B2"));
             Assert.Equal("-14", book.Display("S", "B3"));

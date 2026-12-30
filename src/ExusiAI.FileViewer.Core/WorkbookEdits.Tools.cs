@@ -6,6 +6,8 @@ public sealed partial class WorkbookEdits
 {
     public string SelectionSummary(string sheet, IEnumerable<TableCellAddress> selection)
     {
+        int budget = 30000;
+        bool Spend(int units) => (budget -= units) >= 0;
         int count = 0, numbers = 0;
         double sum = 0, min = double.PositiveInfinity, max = double.NegativeInfinity;
         foreach (var pos in selection.Distinct())
@@ -13,8 +15,16 @@ public sealed partial class WorkbookEdits
             if (++count > 50000) return "选区超过 5 万格，暂停统计";
             var cell = Get(sheet, pos.ToString());
             if (!cell.Numeric && cell.Locked != "公式") continue;
-            var value = cell.Locked == "公式" ? Display(sheet, cell.Address) : cell.Value;
-            if (!double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) || !double.IsFinite(n)) continue;
+            double n;
+            if (cell.Locked == "公式")
+            {
+                try { n = Evaluate(sheet, cell.Address, Spend); }
+                catch (FormulaError e) when (e.Message == "#LIMIT!") { return "公式计算量过大，暂停统计"; }
+                catch (FormulaError) { continue; }
+                catch (InvalidDataException) { continue; }
+            }
+            else if (!double.TryParse(cell.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out n) ||
+                !double.IsFinite(n)) continue;
             numbers++;
             sum += n;
             min = Math.Min(min, n);
