@@ -113,6 +113,14 @@ public sealed class WorkbookEditsTests
             Assert.Equal("6", book.Display("S", "B1"));
             book.Undo();
             Assert.Equal("6", book.Get("S", "A2").Value);
+            book.SetFormula("S", "R1", "=A1+1");
+            book.FillSelection("S", [new(1, 18), new(2, 18), new(3, 18)], false);
+            Assert.Equal("7", book.Display("S", "R2"));
+            book.Undo();
+            Assert.Empty(book.Get("S", "R3").Value);
+            book.FillSelection("S", [new(1, 18), new(1, 19)], true);
+            Assert.Equal("=B1+1", book.Get("S", "S1").Value);
+            Assert.Throws<InvalidDataException>(() => book.FillSelection("S", [new(1, 18), new(2, 19)], true));
             Assert.Equal("14", book.Display("S", "B1"));
             Assert.Equal("14", book.Display("S", "B2"));
             Assert.Equal("-14", book.Display("S", "B3"));
