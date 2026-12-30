@@ -204,7 +204,12 @@ public sealed partial class WorkbookEdits
                     }
                 }
                 var bySheet = changes.ToLookup(p => p.Key.Item1);
-                foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet)).Concat(regions.Keys).Distinct())
+                var recalculate = changes.Any(p => p.Value.Locked == "公式" || originals.GetValueOrDefault(p.Key)?.Locked == "公式" ||
+                    originals.GetValueOrDefault(p.Key)?.Value != p.Value.Value || originals.GetValueOrDefault(p.Key)?.Numeric != p.Value.Numeric);
+                var linked = sheets.Where(s => recalculate && guards[s.Key] == "" &&
+                    s.Value.Any(c => c.Locked == "公式" && c.Value.Contains('!'))).Select(s => s.Key);
+                foreach (var name in bySheet.Select(g => g.Key).Concat(sizes.Keys.Select(k => k.Sheet))
+                    .Concat(regions.Keys).Concat(linked).Distinct())
                 {
                     var group = bySheet[name];
                     var path = paths[name];
@@ -250,9 +255,7 @@ public sealed partial class WorkbookEdits
                             new XElement(Ns + "is", new XElement(Ns + "t",
                                 new XAttribute(XNamespace.Xml + "space", "preserve"), EncodeText(cell.Value))));
                     }
-                    if (group.Any(p => p.Value.Locked == "公式" || originals.GetValueOrDefault(p.Key)?.Value != p.Value.Value ||
-                        originals.GetValueOrDefault(p.Key)?.Numeric != p.Value.Numeric))
-                        RefreshFormulaValues(name, map);
+                    if (recalculate) RefreshFormulaValues(name, map);
                     WriteSizes(name, doc);
                     WriteMerges(name, doc);
                     Write(path, doc);
