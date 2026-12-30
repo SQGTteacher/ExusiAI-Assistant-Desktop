@@ -211,7 +211,16 @@ public sealed class WorkbookEditsTests
             Check("D8", "=IF(1,D8,42)", "#CYCLE!");
             Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=IF(1,1,2+)"));
             Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=SUMIF(A1:A2,1,B1:B3)"));
-            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "D1", "=COUNTIF(A1:A3,\"abc\")"));
+            book.Set("S", "J1", "Ab一班", false);
+            book.Set("S", "J2", "ab二班", false);
+            book.Set("S", "J3", "ab*", false);
+            Check("K1", "=COUNTIF(J1:J3,\"aB?班\")", "2");
+            Check("K2", "=SUMIF(J1:J3,\"*班\",B1:B3)", "40");
+            Check("K3", "=COUNTIF(J1:J3,\"ab~*\")", "1");
+            Check("K4", "=COUNTIF(J1:J3,\"<>ab*\")", "0");
+            Check("K5", "=COUNTIF(J1:J4,\"\")", "1");
+            Check("K6", "=COUNTIF(J1:J4,\"*\")", "3");
+            Check("K7", "=COUNTIF(J1:J3,\"ab二班\")", "1");
             Assert.Equal("-1.01", book.Display("S", "D1"));
             book.Set("S", "A2", "61", true);
             Assert.Equal("18", book.Display("S", "C3"));
@@ -220,6 +229,8 @@ public sealed class WorkbookEditsTests
             book.Redo();
             book.Save();
             var copy = new WorkbookEdits(path);
+            Assert.Equal("=COUNTIF(J1:J3,\"aB?班\")", copy.Get("S", "K1").Value);
+            Assert.Equal("40", copy.Display("S", "K2"));
             Assert.Equal("18", copy.Display("S", "C3"));
             Assert.Equal("=COUNTIF($A$1:A4,\">=60\")", copy.Get("S", "C1").Value);
             using var archive = ZipFile.OpenRead(path);

@@ -14,7 +14,7 @@ public sealed partial class WorkbookEdits
 
     // Parse once without reading any cells before accepting an edit. Evaluation
     // errors (including cycles) must not hide invalid syntax later in the input.
-    private sealed class Expression(string source, Func<string, double?>? reader)
+    private sealed class Expression(string source, Func<string, double?>? reader, Func<string, string?>? textAt = null)
     {
         private Func<string, double?>? read = reader;
         private int cursor;
@@ -275,24 +275,76 @@ public sealed partial class WorkbookEdits
             return (Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column), height, width);
         }
 
+        private string QuotedCriterion()
+        {
+            var text = new System.Text.StringBuilder();
+            while (cursor < source.Length)
+            {
+                var ch = source[cursor++];
+                if (ch == '"')
+                {
+                    if (cursor == source.Length || source[cursor] != '"') return text.ToString();
+                    cursor++;
+                }
+                text.Append(ch);
+                if (text.Length > 255) throw Invalid();
+            }
+            throw Invalid();
+        }
+
+        private static bool Matches(string text, string pattern)
+        {
+            int i = 0, p = 0, star = -1, retry = 0;
+            while (i < text.Length)
+            {
+                if (p < pattern.Length && pattern[p] == '*')
+                {
+                    star = ++p;
+                    retry = i;
+                    continue;
+                }
+                bool escaped = p + 1 < pattern.Length && pattern[p] == '~' && pattern[p + 1] is '*' or '?' or '~';
+                int token = escaped ? p + 1 : p;
+                if (token < pattern.Length && ((!escaped && pattern[token] == '?') ||
+                    char.ToUpperInvariant(pattern[token]) == char.ToUpperInvariant(text[i])))
+                {
+                    i++;
+                    p = token + 1;
+                }
+                else if (star >= 0)
+                {
+                    p = star;
+                    i = ++retry;
+                }
+                else return false;
+            }
+            while (p < pattern.Length && pattern[p] == '*') p++;
+            return p == pattern.Length;
+        }
+
         private double Filtered(bool count)
         {
             var criteria = Area();
             if (!Take(',')) throw Invalid();
             string op = "=";
             double threshold;
+            string? pattern = null;
             if (Take('"'))
             {
-                op = Operator();
-                Skip();
-                var sign = Take('-') ? -1 : 1;
-                if (sign == 1) Take('+');
-                var number = Number.Match(source, cursor);
-                if (!number.Success || !double.TryParse(number.Value, NumberStyles.Float,
-                    CultureInfo.InvariantCulture, out threshold) || !double.IsFinite(threshold)) throw Invalid();
-                cursor += number.Length;
-                threshold *= sign;
-                if (!Take('"')) throw Invalid();
+                var literal = QuotedCriterion();
+                foreach (var prefix in new[] { "<=", ">=", "<>", "=", "<", ">" })
+                {
+                    if (!literal.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    op = prefix;
+                    literal = literal[prefix.Length..];
+                    break;
+                }
+                if (!double.TryParse(literal, NumberStyles.Float, CultureInfo.InvariantCulture, out threshold) ||
+                    !double.IsFinite(threshold))
+                {
+                    if (op is not ("=" or "<>")) throw Invalid();
+                    pattern = literal;
+                }
             }
             else threshold = Sum();
 
@@ -306,11 +358,18 @@ public sealed partial class WorkbookEdits
             for (int c = 0; c < criteria.Width; c++)
             {
                 double? cell;
-                try { cell = resolve(new TableCellAddress(criteria.Row + r, criteria.Column + c).ToString()); }
+                var key = new TableCellAddress(criteria.Row + r, criteria.Column + c).ToString();
+                try { cell = resolve(key); }
                 catch (FormulaError e) when (e.Message is "#DIV/0!" or "#VALUE!" or "#NUM!") { continue; }
-                if (cell is not double n || double.IsNaN(n) || !Compare(n, op, threshold)) continue;
+                if (pattern != null)
+                {
+                    bool equal = cell == null ? pattern.Length == 0 :
+                        double.IsNaN(cell.Value) && textAt?.Invoke(key) is string text && Matches(text, pattern);
+                    if (equal == (op == "<>")) continue;
+                }
+                else if (cell is not double n || double.IsNaN(n) || !Compare(n, op, threshold)) continue;
                 if (count) { total++; continue; }
-                var amount = values == criteria ? n : resolve(new TableCellAddress(values.Row + r, values.Column + c).ToString());
+                var amount = values == criteria ? cell : resolve(new TableCellAddress(values.Row + r, values.Column + c).ToString());
                 if (amount is double v && !double.IsNaN(v)) total = Check(total + v);
             }
             return total;
@@ -391,8 +450,11 @@ public sealed partial class WorkbookEdits
             return;
         }
         if (!input.StartsWith('=')) throw new InvalidDataException("公式须以 = 开头。");
+        System.Xml.XmlConvert.VerifyXmlChars(input);
         new Expression(input[1..], null).Run();
-        Apply(sheet, [cell with { Value = input.ToUpperInvariant(), Numeric = false, Locked = "公式" }], true);
+        var segments = input.Split('"');
+        for (int i = 0; i < segments.Length; i += 2) segments[i] = segments[i].ToUpperInvariant();
+        Apply(sheet, [cell with { Value = string.Join("\"", segments), Numeric = false, Locked = "公式" }], true);
     }
 
     private double Evaluate(string sheet, string address)
@@ -414,7 +476,8 @@ public sealed partial class WorkbookEdits
                 if (!stack.Add(key)) throw new FormulaError("#CYCLE!");
                 try
                 {
-                    var value = new Expression(cell.Value[1..], Read).Run();
+                    var value = new Expression(cell.Value[1..], Read, k =>
+                        (changes.GetValueOrDefault((sheet, k)) ?? originals.GetValueOrDefault((sheet, k)))?.Value).Run();
                     results[id] = value;
                     return value;
                 }
