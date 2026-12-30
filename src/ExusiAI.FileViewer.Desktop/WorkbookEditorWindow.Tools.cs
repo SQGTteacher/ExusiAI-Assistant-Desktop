@@ -22,4 +22,17 @@ internal sealed partial class WorkbookEditorWindow
                 : book.SelectionSummary(current, SelectedPositions());
         }, System.Windows.Threading.DispatcherPriority.Background);
     }
+
+    private void ClearSelected()
+    {
+        try
+        {
+            if (grid.SelectedCells.Count > 50000) { note.Text = "一次最多清空 5 万格。"; return; }
+            var selected = SelectedPositions();
+            if (selected.Length == 0) return;
+            book.ClearContents(current, selected);
+            ShowBlock(Position);
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+    }
 }

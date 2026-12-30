@@ -107,6 +107,12 @@ public sealed class WorkbookEditsTests
             book.SetFormula("S", "P3", "=SUM(Z1:Z50000)");
             Assert.Contains("暂停统计", book.SelectionSummary("S", [new(1, 16), new(3, 16)]));
             book.Undo();
+            Assert.Throws<InvalidOperationException>(() => book.ClearContents("S", [new(1, 1), new(1, 2)]));
+            Assert.Equal("2", book.Get("S", "A1").Value);
+            book.ClearContents("S", [new(1, 1), new(2, 1)]);
+            Assert.Equal("6", book.Display("S", "B1"));
+            book.Undo();
+            Assert.Equal("6", book.Get("S", "A2").Value);
             Assert.Equal("14", book.Display("S", "B1"));
             Assert.Equal("14", book.Display("S", "B2"));
             Assert.Equal("-14", book.Display("S", "B3"));
@@ -162,10 +168,12 @@ public sealed class WorkbookEditsTests
                 Assert.Equal("41", map["C1"].Element(ns + "v")!.Value);
                 Assert.Equal("shared", (string?)map["D1"].Element(ns + "f")!.Attribute("t"));
             }
+            copy.ClearContents("S", [new(3, 1), new(2, 13)]);
             copy.SetFormula("S", "B1", "");
             copy.Save();
             var cleared = new WorkbookEdits(path);
             Assert.Empty(cleared.Get("S", "B1").Locked);
+            Assert.Empty(cleared.Get("S", "A3").Value);
             Assert.Equal("-8.5", cleared.Display("S", "B3"));
         }
         finally { root.Delete(true); }

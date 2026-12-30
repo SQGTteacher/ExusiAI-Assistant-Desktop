@@ -49,4 +49,11 @@ public sealed partial class WorkbookEdits
         return (new(Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column)),
             new(Math.Max(a.Row, b.Row), Math.Max(a.Column, b.Column)));
     }
+
+    public void ClearContents(string sheet, IEnumerable<TableCellAddress> selection)
+    {
+        var targets = selection.Distinct().Take(50001).ToArray();
+        if (targets.Length > 50000) throw new InvalidDataException("一次最多清空 5 万格。");
+        Apply(sheet, targets.Select(p => Get(sheet, p.ToString()) with { Value = "", Numeric = false }));
+    }
 }
