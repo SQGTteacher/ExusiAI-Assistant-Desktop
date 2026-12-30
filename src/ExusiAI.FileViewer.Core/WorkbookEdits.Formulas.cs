@@ -14,7 +14,10 @@ public sealed partial class WorkbookEdits
 
     // Parse once without reading any cells before accepting an edit. Evaluation
     // errors (including cycles) must not hide invalid syntax later in the input.
-    private sealed class Expression(string source, Func<string, double?>? reader, Func<string, string?>? textAt = null)
+    private string ResolveSheet(string name) => sheets.Keys.FirstOrDefault(s => string.Equals(s, name, StringComparison.OrdinalIgnoreCase))
+        ?? throw new InvalidDataException($"工作表不存在或不可见：{name}");
+
+    private sealed class Expression(string source, Func<string, double?>? reader, Func<string, string?>? textAt = null, Func<string, string>? resolveSheet = null)
     {
         private Func<string, double?>? read = reader;
         private int cursor;
@@ -105,15 +108,31 @@ public sealed partial class WorkbookEdits
             return "=" + result;
         }
 
-        private TableCellAddress? Address()
+        private readonly record struct Location(string Prefix, long Row, int Column)
+        {
+            public override string ToString() => Prefix + new TableCellAddress(Row, Column).ToString();
+        }
+
+        private static readonly Regex SheetName = new(@"\G(?:'((?:[^'\[\]]|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!", RegexOptions.CultureInvariant);
+
+        private Location? Address()
         {
             Skip();
+            string prefix = "";
+            var sheet = SheetName.Match(source, cursor);
+            if (sheet.Success)
+            {
+                var name = sheet.Groups[1].Success ? sheet.Groups[1].Value.Replace("''", "'") : sheet.Groups[2].Value;
+                prefix = (resolveSheet?.Invoke(name) ?? name) + "!";
+                cursor += sheet.Length;
+            }
             var m = Reference.Match(source, cursor);
+            if (sheet.Success && !m.Success) throw Invalid();
             if (!m.Success) return null;
             cursor += m.Length;
             var pos = Parse(m.Value.Replace("$", "").ToUpperInvariant());
             visit?.Invoke(m, pos);
-            return pos;
+            return new Location(prefix, pos.Row, pos.Column);
         }
 
         private double Atom()
@@ -265,14 +284,15 @@ public sealed partial class WorkbookEdits
             return Check(double.Parse(rounded.ToString(culture) + "E" + exponent.ToString(culture), NumberStyles.Float, culture));
         }
 
-        private (long Row, int Column, long Height, int Width) Area()
+        private (string Prefix, long Row, int Column, long Height, int Width) Area()
         {
             var a = Address() ?? throw Invalid();
             var b = Take(':') ? Address() ?? throw Invalid() : a;
+            if (b.Prefix != "" && b.Prefix != a.Prefix) throw Invalid();
             var height = Math.Abs(a.Row - b.Row) + 1;
             var width = Math.Abs(a.Column - b.Column) + 1;
             if (height * width > MaxRangeCells) throw new InvalidDataException("单个引用区域最多 5 万格。");
-            return (Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column), height, width);
+            return (a.Prefix, Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column), height, width);
         }
 
         private string QuotedCriterion()
@@ -358,7 +378,7 @@ public sealed partial class WorkbookEdits
             for (int c = 0; c < criteria.Width; c++)
             {
                 double? cell;
-                var key = new TableCellAddress(criteria.Row + r, criteria.Column + c).ToString();
+                var key = criteria.Prefix + new TableCellAddress(criteria.Row + r, criteria.Column + c).ToString();
                 try { cell = resolve(key); }
                 catch (FormulaError e) when (e.Message is "#DIV/0!" or "#VALUE!" or "#NUM!") { continue; }
                 if (pattern != null)
@@ -369,7 +389,7 @@ public sealed partial class WorkbookEdits
                 }
                 else if (cell is not double n || double.IsNaN(n) || !Compare(n, op, threshold)) continue;
                 if (count) { total++; continue; }
-                var amount = values == criteria ? cell : resolve(new TableCellAddress(values.Row + r, values.Column + c).ToString());
+                var amount = values == criteria ? cell : resolve(values.Prefix + new TableCellAddress(values.Row + r, values.Column + c).ToString());
                 if (amount is double v && !double.IsNaN(v)) total = Check(total + v);
             }
             return total;
@@ -404,12 +424,13 @@ public sealed partial class WorkbookEdits
                 if (a is { } first && Take(':'))
                 {
                     var last = Address() ?? throw Invalid();
+                    if (last.Prefix != "" && last.Prefix != first.Prefix) throw Invalid();
                     if ((Math.Abs(last.Row - first.Row) + 1) * (Math.Abs(last.Column - first.Column) + 1) > MaxRangeCells)
                         throw new InvalidDataException("单个引用区域最多 5 万格。");
                     if (read != null)
                         for (long r = Math.Min(first.Row, last.Row); r <= Math.Max(first.Row, last.Row); r++)
                         for (int c = Math.Min(first.Column, last.Column); c <= Math.Max(first.Column, last.Column); c++)
-                            AddReference(new TableCellAddress(r, c).ToString());
+                            AddReference(first.Prefix + new TableCellAddress(r, c).ToString());
                 }
                 else if (a is { } single && cursor < source.Length && source[cursor] is ',' or ')')
                     AddReference(single.ToString());
@@ -435,7 +456,7 @@ public sealed partial class WorkbookEdits
         var cell = Get(sheet, address);
         if (guards[sheet] != "" || specialFormulas.Contains((sheet, cell.Address))) return false;
         if (cell.Locked != "公式") return cell.Locked == "";
-        try { new Expression(cell.Value[1..], null).Run(); return true; }
+        try { new Expression(cell.Value[1..], null, resolveSheet: ResolveSheet).Run(); return true; }
         catch (InvalidDataException) { return false; }
         catch (FormulaError) { return false; }
     }
@@ -451,44 +472,53 @@ public sealed partial class WorkbookEdits
         }
         if (!input.StartsWith('=')) throw new InvalidDataException("公式须以 = 开头。");
         System.Xml.XmlConvert.VerifyXmlChars(input);
-        new Expression(input[1..], null).Run();
+        new Expression(input[1..], null, resolveSheet: ResolveSheet).Run();
         var segments = input.Split('"');
-        for (int i = 0; i < segments.Length; i += 2) segments[i] = segments[i].ToUpperInvariant();
+        if (!input.Contains('!'))
+            for (int i = 0; i < segments.Length; i += 2) segments[i] = segments[i].ToUpperInvariant();
         Apply(sheet, [cell with { Value = string.Join("\"", segments), Numeric = false, Locked = "公式" }], true);
     }
 
     private double Evaluate(string sheet, string address)
     {
-        var stack = new HashSet<string>();
+        var stack = new HashSet<(string, string)>();
+        static (string Sheet, string Address) Target(string owner, string key)
+        {
+            int at = key.LastIndexOf('!');
+            return at < 0 ? (owner, key) : (key[..at], key[(at + 1)..]);
+        }
         // A full SUMIF reads both areas. Reserve additional reads for the
         // formula itself, its criterion and surrounding scalar expressions.
         int remaining = 2 * MaxRangeCells + 1024;
-        double? Read(string key)
+        double? Read(string owner, string key)
         {
             if (--remaining < 0 || stack.Count >= 32) throw new FormulaError("#LIMIT!");
-            var id = (sheet, key);
+            var id = Target(owner, key);
             if (results.TryGetValue(id, out var cached)) return cached;
             var cell = changes.GetValueOrDefault(id) ?? originals.GetValueOrDefault(id);
             if (cell == null) return null;
             if (cell.Locked == "公式")
             {
                 if (specialFormulas.Contains(id)) throw new FormulaError("#N/A");
-                if (!stack.Add(key)) throw new FormulaError("#CYCLE!");
+                if (!stack.Add(id)) throw new FormulaError("#CYCLE!");
                 try
                 {
-                    var value = new Expression(cell.Value[1..], Read, k =>
-                        (changes.GetValueOrDefault((sheet, k)) ?? originals.GetValueOrDefault((sheet, k)))?.Value).Run();
+                    var value = new Expression(cell.Value[1..], k => Read(id.Sheet, k), k =>
+                    {
+                        var target = Target(id.Sheet, k);
+                        return (changes.GetValueOrDefault(target) ?? originals.GetValueOrDefault(target))?.Value;
+                    }, ResolveSheet).Run();
                     results[id] = value;
                     return value;
                 }
-                finally { stack.Remove(key); }
+                finally { stack.Remove(id); }
             }
             if (cell.Value.Length == 0) return null;
             if (cell.Numeric && double.TryParse(cell.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) && double.IsFinite(n)) return n;
             if (cell.Locked == "特殊类型") throw new FormulaError("#N/A");
             return double.NaN;
         }
-        return Read(address) ?? 0;
+        return Read(sheet, address) ?? 0;
     }
 
     public string Display(string sheet, string address)

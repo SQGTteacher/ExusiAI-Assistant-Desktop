@@ -249,6 +249,59 @@ public sealed class WorkbookEditsTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public void CrossSheetReferencesUpdateStoredResults()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(root.FullName, "merge.xlsx");
+            XNamespace ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+            using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
+            {
+                void Add(string name, string xml)
+                {
+                    using var writer = new StreamWriter(zip.CreateEntry(name).Open());
+                    writer.Write(xml);
+                }
+                Add("xl/workbook.xml", $"<workbook xmlns='{ns}' xmlns:r='urn:rel'><sheets><sheet name='A' r:id='a'/><sheet name='期中 &apos;1&apos;' r:id='b'/></sheets></workbook>");
+                Add("xl/_rels/workbook.xml.rels", "<Relationships><R Id='a' Type='t/worksheet' Target='a.xml'/><R Id='b' Type='t/worksheet' Target='b.xml'/></Relationships>");
+                Add("xl/a.xml", $"<worksheet xmlns='{ns}'><sheetData/></worksheet>");
+                Add("xl/b.xml", $"<worksheet xmlns='{ns}'><sheetData/></worksheet>");
+            }
+            const string other = "期中 '1'";
+            var book = new WorkbookEdits(path);
+            book.Set(other, "A1", "10", true);
+            book.Set(other, "A2", "20", true);
+            book.Set(other, "B1", "一班", false);
+            book.SetFormula("A", "A1", "=SUM('期中 ''1'''!A1:A2)");
+            book.SetFormula("A", "B1", "=SUMIF('期中 ''1'''!B1:B2,\"一班\",'期中 ''1'''!A1:A2)");
+            book.SetFormula(other, "C1", "=a!A1+A1");
+            Assert.Equal("40", book.Display(other, "C1"));
+            Assert.Equal("10", book.Display("A", "B1"));
+            book.SetFormula("A", "D1", "='期中 ''1'''!A1");
+            book.Fill("A", new(1, 4), new(1, 4), new(2, 4));
+            Assert.Equal("20", book.Display("A", "D2"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("A", "D1", "=Missing!A1"));
+            book.SetFormula("A", "E1", "='期中 ''1'''!E1");
+            book.SetFormula(other, "E1", "=A!E1");
+            Assert.Equal("#CYCLE!", book.Display("A", "E1"));
+            book.Undo();
+            book.Undo();
+            book.Save();
+            var copy = new WorkbookEdits(path);
+            copy.Set(other, "A1", "15", true);
+            Assert.Equal("50", copy.Display(other, "C1"));
+            copy.Save();
+            using var archive = ZipFile.OpenRead(path);
+            using var stream = archive.GetEntry("xl/a.xml")!.Open();
+            var map = XDocument.Load(stream).Descendants(ns + "c").ToDictionary(c => (string)c.Attribute("r")!);
+            Assert.Equal("35", map["A1"].Element(ns + "v")!.Value);
+            Assert.Equal("15", map["B1"].Element(ns + "v")!.Value);
+        }
+        finally { root.Delete(true); }
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]
