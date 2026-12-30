@@ -142,7 +142,7 @@ public sealed partial class WorkbookEdits
                 new TableCellAddress(n, start.Column + (int)k)).ToString());
             var a = At(first);
             var b = At(last);
-            var series = last == first + 1 && a.Numeric && b.Numeric;
+            var series = last == first + 1 && a.Numeric && b.Numeric && a.Locked != "公式" && b.Locked != "公式";
             double x = 0, y = 0;
             if (series && (!double.TryParse(a.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out x) ||
                 !double.TryParse(b.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out y) ||
@@ -152,6 +152,16 @@ public sealed partial class WorkbookEdits
             {
                 var period = last - first + 1;
                 var src = At(first + ((i - first) % period + period) % period);
+                if (src.Locked == "公式" && CanEditFormula(sheet, src.Address))
+                {
+                    var destination = At(i);
+                    var from = Parse(src.Address);
+                    var toCell = Parse(destination.Address);
+                    var translated = new Expression(src.Value[1..], null)
+                        .Translate(toCell.Row - from.Row, toCell.Column - from.Column);
+                    edits.Add(destination with { Value = translated, Numeric = false, Locked = "公式" });
+                    continue;
+                }
                 if (src.Locked != "") throw new InvalidOperationException("无法从受保护单元格填充。");
                 var value = src.Value;
                 if (series)

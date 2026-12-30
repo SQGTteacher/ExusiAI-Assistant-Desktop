@@ -76,13 +76,44 @@ public sealed partial class WorkbookEdits
             }
         }
 
+        private Action<Match, TableCellAddress>? visit;
+
+        public string Translate(long rows, int columns)
+        {
+            var output = new System.Text.StringBuilder();
+            int copied = 0;
+            visit = (match, pos) =>
+            {
+                // Aggregate parsing may look ahead and then parse the same reference again.
+                if (match.Index < copied) return;
+                bool absoluteColumn = match.Value.StartsWith('$');
+                bool absoluteRow = match.Value.LastIndexOf('$') > 0;
+                long row = pos.Row + (absoluteRow ? 0 : rows);
+                int col = pos.Column + (absoluteColumn ? 0 : columns);
+                if (row is < 1 or > 1048576 || col is < 1 or > 16384)
+                    throw new InvalidDataException("填充后的公式引用超出工作表范围。");
+                output.Append(source, copied, match.Index - copied);
+                if (absoluteColumn) output.Append('$');
+                output.Append(TableCellAddress.ColumnName(col));
+                if (absoluteRow) output.Append('$');
+                output.Append(row.ToString(CultureInfo.InvariantCulture));
+                copied = match.Index + match.Length;
+            };
+            Run();
+            var result = output.Append(source, copied, source.Length - copied).ToString();
+            new Expression(result, null).Run();
+            return "=" + result;
+        }
+
         private TableCellAddress? Address()
         {
             Skip();
             var m = Reference.Match(source, cursor);
             if (!m.Success) return null;
             cursor += m.Length;
-            return Parse(m.Value.Replace("$", "").ToUpperInvariant());
+            var pos = Parse(m.Value.Replace("$", "").ToUpperInvariant());
+            visit?.Invoke(m, pos);
+            return pos;
         }
 
         private double Atom()
