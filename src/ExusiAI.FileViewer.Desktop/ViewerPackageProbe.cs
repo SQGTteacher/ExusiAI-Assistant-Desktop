@@ -165,14 +165,28 @@ internal static class ViewerPackageProbe
                         reopened.Get("课表", "A1").Value == "标题测试", "XLSX edit did not commit.");
                     var fx = ((DockPanel)window.Content).Children.OfType<DockPanel>().Single();
                     var editor = fx.Children.OfType<TextBox>().Single();
-                    cells.CurrentCell = new DataGridCellInfo(cells.Items[10], cells.Columns[10]);
-                    editor.Text = "=SUM(I8:I9)";
-                    fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    cells.ScrollIntoView(cells.Items[10], cells.Columns[10]);
                     window.UpdateLayout();
-                    Require(reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
-                        "Formula bar did not commit the sum.");
+                    cells.SelectedCells.Clear();
+                    cells.CurrentCell = new DataGridCellInfo(cells.Items[10], cells.Columns[10]);
+                    if (!cells.SelectedCells.Contains(cells.CurrentCell)) cells.SelectedCells.Add(cells.CurrentCell);
+                    Require(cells.BeginEdit(), "Could not start grid edit before template insertion.");
+                    var inline = cells.Columns[10].GetCellContent(cells.Items[10]) as TextBox
+                        ?? throw new InvalidOperationException("Missing J11 editor.");
+                    inline.Text = "25";
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "插入函数"))
+                        .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    Require(editor.Text == "=SUM(A1:A10)" && editor.SelectedText == "A1:A10" &&
+                        reopened.Get("课表", "J11").Value == "25", "Function insertion must only edit the draft.");
+                    editor.SelectedText = "I8:I9";
+                    Require(editor.Text == "=SUM(I8:I9)", $"Unexpected draft after replacing the range: {editor.Text}");
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    window.UpdateLayout();
+                    Require(cells.CurrentCell.Item == cells.Items[10] && cells.CurrentCell.Column == cells.Columns[10] &&
+                        reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
+                         $"Formula bar did not commit the sum. J11={reopened.Display("课表", "J11")}, draft={editor.Text}");
                     editor.Text = "=IFERROR(IF(COUNTIF(I8:I9,\">=60\")>0,ROUND(SUMIF(I8:I9,\">=60\")/2,0),1/0),0)";
-                    fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "50", "Conditional formula bar calculation failed.");
                     void ClickLayout(string caption)
@@ -193,7 +207,7 @@ internal static class ViewerPackageProbe
                 }
                 finally
                 {
-                    for (int i = 0; i < 6 && reopened.Count > 0; i++) reopened.Undo();
+                    for (int i = 0; i < 7 && reopened.Count > 0; i++) reopened.Undo();
                     window.Close();
                 }
             });

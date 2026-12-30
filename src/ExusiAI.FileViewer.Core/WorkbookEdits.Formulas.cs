@@ -115,6 +115,48 @@ public sealed partial class WorkbookEdits
 
         private static readonly Regex SheetName = new(@"\G(?:'((?:[^'\[\]]|'')+)'|([\p{L}_][\p{L}\p{N}_.]*))!", RegexOptions.CultureInvariant);
 
+        // Scan incomplete drafts too. Sheet names, quoted criteria and exponents
+        // can look like references but must never acquire dollar signs.
+        public static (string Text, int Start, int Length)? Cycle(string text, int start, int length)
+        {
+            if (!text.StartsWith('=') || start < 1 || length < 0 || start > text.Length - length) return null;
+            int i = 1;
+            while (i <= start && i < text.Length)
+            {
+                if (text[i] is '"' or '\'')
+                {
+                    char quote = text[i++];
+                    while (i < text.Length)
+                    {
+                        if (text[i++] != quote) continue;
+                        if (i == text.Length || text[i] != quote) break;
+                        i++;
+                    }
+                    continue;
+                }
+                var sheet = SheetName.Match(text, i);
+                if (sheet.Success) { i += sheet.Length; continue; }
+                var number = Number.Match(text, i);
+                if (number.Success) { i += number.Length; continue; }
+                var match = Reference.Match(text, i);
+                if (!match.Success) { i++; continue; }
+                int begin = i;
+                i += match.Length;
+                static bool NameChar(char ch) => char.IsLetterOrDigit(ch) || ch is '_' or '.' or '$';
+                if (NameChar(text[begin - 1]) || (i < text.Length && (NameChar(text[i]) || text[i] is '!' or '('))) continue;
+                if (start < begin || start + length > i) continue;
+                if (!TableCellAddress.TryParse(match.Value.Replace("$", "").ToUpperInvariant(), out var pos) ||
+                    pos.Row > 1048576 || pos.Column > 16384) return null;
+                bool col = match.Value.StartsWith('$');
+                bool row = match.Value.LastIndexOf('$') > 0;
+                // A1 → $A$1 → A$1 → $A1 → A1
+                var replacement = (!col ? "$" : "") + TableCellAddress.ColumnName(pos.Column)
+                    + (col == row ? "$" : "") + pos.Row.ToString(CultureInfo.InvariantCulture);
+                return (text[..begin] + replacement + text[i..], begin, replacement.Length);
+            }
+            return null;
+        }
+
         private Location? Address()
         {
             Skip();
@@ -450,6 +492,9 @@ public sealed partial class WorkbookEdits
             };
         }
     }
+
+    public static (string Text, int Start, int Length)? CycleReference(string text, int start, int length) =>
+        Expression.Cycle(text, start, length);
 
     public bool CanEditFormula(string sheet, string address)
     {
