@@ -171,10 +171,11 @@ internal static class ViewerPackageProbe
                     Require(editor.Text == "=SUM(A1:A10)" && editor.SelectedText == "A1:A10" &&
                         reopened.Get("课表", "J11").Value == "", "Function insertion must only edit the draft.");
                     editor.SelectedText = "I8:I9";
+                    Require(editor.Text == "=SUM(I8:I9)", $"Unexpected draft after replacing the range: {editor.Text}");
                     fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
-                        "Formula bar did not commit the sum.");
+                         $"Formula bar did not commit the sum. J11={reopened.Display("课表", "J11")}, draft={editor.Text}");
                     editor.Text = "=IFERROR(IF(COUNTIF(I8:I9,\">=60\")>0,ROUND(SUMIF(I8:I9,\">=60\")/2,0),1/0),0)";
                     fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();

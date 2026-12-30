@@ -112,10 +112,10 @@ internal sealed partial class WorkbookEditorWindow : Window
         var insert = new Button { Content = "插入函数", Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(3, 0, 6, 0) };
         insert.Click += (_, _) =>
         {
-            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true) ||
-                formula.IsReadOnly || functions.SelectedIndex < 0) return;
+            if (grid.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox &&
+                (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))) return;
+            if (formula.IsReadOnly || functions.SelectedIndex < 0) return;
             var template = templates[functions.SelectedIndex];
-            formula.Focus();
             bool replace = !formula.Text.StartsWith('=') || formula.SelectionLength == formula.Text.Length;
             if (replace) formula.SelectAll();
             else if (formula.SelectionStart == 0) formula.Select(1, 0);
@@ -123,7 +123,9 @@ internal sealed partial class WorkbookEditorWindow : Window
             var start = formula.SelectionStart;
             if (formula.Text.Length - formula.SelectionLength + fragment.Length > formula.MaxLength)
             { note.Text = "插入后公式过长"; return; }
-            formula.SelectedText = fragment;
+            // Pin the pending draft to its address before focus changes can move CurrentCell.
+            formula.Text = formula.Text.Remove(start, formula.SelectionLength).Insert(start, fragment);
+            if (IsActive) formula.Focus();
             int argument = fragment.IndexOf('(') + 1;
             formula.Select(start + argument, template.Contains("A1:A10", StringComparison.Ordinal) ? 6 : 2);
             note.Text = "替换选中的参数，F4 切换单格引用，回车应用，Esc 取消。";
@@ -154,7 +156,8 @@ internal sealed partial class WorkbookEditorWindow : Window
         apply.Click += (_, _) => Commit();
         formula.PreviewGotKeyboardFocus += (_, e) =>
         {
-            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true))
+            if (grid.IsKeyboardFocusWithin && Keyboard.FocusedElement is TextBox &&
+                (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true)))
                 e.Handled = true;
         };
         grid.PreviewGotKeyboardFocus += (_, e) => { if (pendingFormula && !ApplyFormula()) e.Handled = true; };
