@@ -100,4 +100,38 @@ public sealed partial class WorkbookEdits
         }
         return result;
     }
+
+    public int ReplaceText(string sheet, string query, string replacement, bool exact = false, bool matchCase = false,
+        TableCellAddress? only = null)
+    {
+        System.Xml.XmlConvert.VerifyXmlChars(replacement);
+        var comparison = matchCase ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var edits = new List<Cell>();
+        long length = 0;
+        foreach (var match in SearchCells(sheet, query, exact, matchCase, false))
+        {
+            if (only is { } at && match.Address != at.ToString()) continue;
+            var cell = Get(sheet, match.Address);
+            if (cell.Numeric || cell.Locked != "") continue;
+            long size = cell.Value.Length;
+            if (replacement.Length > query.Length)
+            {
+                int offset = 0;
+                while ((offset = cell.Value.IndexOf(query, offset, comparison)) >= 0)
+                {
+                    size += replacement.Length - query.Length;
+                    if (size > 32767) throw new InvalidDataException($"{cell.Address} 替换后超过 32767 字符。");
+                    offset += query.Length;
+                }
+            }
+            var next = cell.Value.Replace(query, replacement, comparison);
+            if (next == cell.Value) continue;
+            length += next.Length;
+            if (next.Length > 32767 || edits.Count >= 50000 || length > 8000000)
+                throw new InvalidDataException("替换内容超出限制，未进行修改。");
+            edits.Add(cell with { Value = next });
+        }
+        Apply(sheet, edits);
+        return edits.Count;
+    }
 }

@@ -172,7 +172,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         bar.Children.Add(sheet);
         bar.Children.Add(address);
         Add("定位", Locate);
-        Add("查找", OpenSearch);
+        Add("查找替换", OpenSearch);
         Add("上页", () => Shift(-HeightBlock, 0));
         Add("下页", () => Shift(HeightBlock, 0));
         Add("左移", () => Shift(0, -WidthBlock));
