@@ -157,7 +157,7 @@ public sealed partial class WorkbookEdits
                     var destination = At(i);
                     var from = Parse(src.Address);
                     var toCell = Parse(destination.Address);
-                    var translated = new Expression(src.Value[1..], null)
+                    var translated = new Expression(src.Value[1..], null, resolveSheet: ResolveSheet)
                         .Translate(toCell.Row - from.Row, toCell.Column - from.Column);
                     edits.Add(destination with { Value = translated, Numeric = false, Locked = "公式" });
                     continue;

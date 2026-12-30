@@ -278,6 +278,10 @@ public sealed class WorkbookEditsTests
             book.SetFormula("A", "B1", "=SUMIF('期中 ''1'''!B1:B2,\"一班\",'期中 ''1'''!A1:A2)");
             book.SetFormula(other, "C1", "=a!A1+A1");
             Assert.Equal("40", book.Display(other, "C1"));
+            book.SetFormula(other, "G1", "=SUM(A!A1:a!B1)+COUNTIF(a!A1:A!B1,10)");
+            book.Fill(other, new(1, 7), new(1, 7), new(2, 7));
+            Assert.Equal("=SUM(A!A2:a!B2)+COUNTIF(a!A2:A!B2,10)", book.Get(other, "G2").Value);
+            Assert.Equal("0", book.Display(other, "G2"));
             Assert.Equal("10", book.Display("A", "B1"));
             book.SetFormula("A", "D1", "='期中 ''1'''!A1");
             book.Fill("A", new(1, 4), new(1, 4), new(2, 4));

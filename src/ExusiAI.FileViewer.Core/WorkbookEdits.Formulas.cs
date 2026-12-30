@@ -104,7 +104,7 @@ public sealed partial class WorkbookEdits
             };
             Run();
             var result = output.Append(source, copied, source.Length - copied).ToString();
-            new Expression(result, null).Run();
+            new Expression(result, null, resolveSheet: resolveSheet).Run();
             return "=" + result;
         }
 
