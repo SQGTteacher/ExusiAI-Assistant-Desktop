@@ -306,6 +306,29 @@ public sealed class WorkbookEditsTests
         finally { root.Delete(true); }
     }
 
+    [Fact]
+    public void FormulaReferenceCycleSkipsNamesCriteriaAndExponents()
+    {
+        const string source = "=SUM('A1'!B2:C3,1E2,COUNTIF(D1:D9,\"A1\"))";
+        int start = source.IndexOf("B2", StringComparison.Ordinal);
+        var draft = source;
+        int length = 0;
+        foreach (var expected in new[] { "$B$2", "B$2", "$B2", "B2" })
+        {
+            var edit = WorkbookEdits.CycleReference(draft, start, length) ?? throw new InvalidOperationException();
+            Assert.Equal(expected, edit.Text.Substring(edit.Start, edit.Length));
+            draft = edit.Text;
+            length = edit.Length;
+        }
+        Assert.Equal(source, draft);
+        Assert.Null(WorkbookEdits.CycleReference(source, source.IndexOf("A1", StringComparison.Ordinal), 2));
+        Assert.Null(WorkbookEdits.CycleReference(source, source.LastIndexOf("A1", StringComparison.Ordinal), 2));
+        Assert.Null(WorkbookEdits.CycleReference(source, source.IndexOf("E2", StringComparison.Ordinal), 2));
+        Assert.Null(WorkbookEdits.CycleReference("=S1!A1", 1, 2));
+        Assert.Null(WorkbookEdits.CycleReference("=XFE1", 5, 0));
+        Assert.Equal("=SUM($A$1", WorkbookEdits.CycleReference("=SUM(A1", 7, 0)?.Text);
+    }
+
     [Theory]
     [InlineData("-00123", false)]
     [InlineData("+00123", false)]

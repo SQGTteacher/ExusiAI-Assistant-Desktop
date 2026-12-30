@@ -24,7 +24,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         HeadersVisibility = DataGridHeadersVisibility.Column, ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader
     };
     private readonly TextBox formula = new() { Name = "FormulaInput", Padding = new Thickness(5), MaxLength = 8193,
-        ToolTip = "支持 SUM、AVERAGE、MIN、MAX、COUNT、IF、IFERROR、ROUND、SUMIF、COUNTIF。\n例如 =COUNTIF(A1:A30,\"一班*\") 或 =IF(A1>=60,ROUND(A1,1),0)\n跨表求和示例 =SUM('期中 成绩'!B2:B40)\n回车应用，Esc 取消。清空原公式可删除。" };
+        ToolTip = "支持 SUM、AVERAGE、MIN、MAX、COUNT、IF、IFERROR、ROUND、SUMIF、COUNTIF。\n例如 =COUNTIF(A1:A30,\"一班*\") 或 =IF(A1>=60,ROUND(A1,1),0)\n跨表求和示例 =SUM('期中 成绩'!B2:B40)\nF4 切换引用，回车应用，Esc 取消。清空原公式可删除。" };
     private bool updatingFormula, pendingFormula;
     private string formulaAddress = "";
     private bool saving;
@@ -103,12 +103,51 @@ internal sealed partial class WorkbookEditorWindow : Window
         var apply = new Button { Content = "应用公式", Padding = new Thickness(10, 3, 10, 3) };
         DockPanel.SetDock(apply, Dock.Right);
         fx.Children.Add(apply);
+        string[] templates = ["SUM(A1:A10)", "AVERAGE(A1:A10)", "COUNT(A1:A10)", "MIN(A1:A10)", "MAX(A1:A10)",
+            "IF(A1>=60,1,0)", "IFERROR(A1/B1,0)", "ROUND(A1,2)", "COUNTIF(A1:A10,\">=60\")", "SUMIF(A1:A10,\">=60\",B1:B10)"];
+        var functions = new ComboBox
+        {
+            ItemsSource = templates.Select(s => s.Split('(')[0]).ToArray(), SelectedIndex = 0, MinWidth = 100
+        };
+        var insert = new Button { Content = "插入函数", Padding = new Thickness(6, 3, 6, 3), Margin = new Thickness(3, 0, 6, 0) };
+        insert.Click += (_, _) =>
+        {
+            if (!grid.CommitEdit(DataGridEditingUnit.Cell, true) || !grid.CommitEdit(DataGridEditingUnit.Row, true) ||
+                formula.IsReadOnly || functions.SelectedIndex < 0) return;
+            var template = templates[functions.SelectedIndex];
+            formula.Focus();
+            bool replace = !formula.Text.StartsWith('=') || formula.SelectionLength == formula.Text.Length;
+            if (replace) formula.SelectAll();
+            else if (formula.SelectionStart == 0) formula.Select(1, 0);
+            var fragment = replace ? "=" + template : template;
+            var start = formula.SelectionStart;
+            if (formula.Text.Length - formula.SelectionLength + fragment.Length > formula.MaxLength)
+            { note.Text = "插入后公式过长"; return; }
+            formula.SelectedText = fragment;
+            int argument = fragment.IndexOf('(') + 1;
+            formula.Select(start + argument, template.Contains("A1:A10", StringComparison.Ordinal) ? 6 : 2);
+            note.Text = "替换选中的参数，F4 切换单格引用，回车应用，Esc 取消。";
+        };
+        fx.Children.Add(functions);
+        fx.Children.Add(insert);
         fx.Children.Add(formula);
         body.Children.Add(fx);
         body.Children.Add(grid);
         formula.TextChanged += (_, _) => { if (!updatingFormula) pendingFormula = true; };
         formula.PreviewKeyDown += (_, e) =>
         {
+            if (e.Key == Key.F4 && Keyboard.Modifiers == ModifierKeys.None && !formula.IsReadOnly)
+            {
+                e.Handled = true;
+                if (WorkbookEdits.CycleReference(formula.Text, formula.SelectionStart, formula.SelectionLength) is { } edit)
+                {
+                    if (edit.Text.Length > formula.MaxLength) { note.Text = "公式过长"; return; }
+                    formula.Select(edit.Start, formula.Text.Length - edit.Text.Length + edit.Length);
+                    formula.SelectedText = edit.Text.Substring(edit.Start, edit.Length);
+                    formula.Select(edit.Start, edit.Length);
+                }
+                else note.Text = "请把光标放在单个引用中或选中它，如 A1。";
+            }
             if (e.Key == Key.Escape) { e.Handled = true; ReadFormula(); }
             if (e.Key == Key.Enter) { e.Handled = true; Commit(); }
         };

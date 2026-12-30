@@ -166,13 +166,17 @@ internal static class ViewerPackageProbe
                     var fx = ((DockPanel)window.Content).Children.OfType<DockPanel>().Single();
                     var editor = fx.Children.OfType<TextBox>().Single();
                     cells.CurrentCell = new DataGridCellInfo(cells.Items[10], cells.Columns[10]);
-                    editor.Text = "=SUM(I8:I9)";
-                    fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "插入函数"))
+                        .RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    Require(editor.Text == "=SUM(A1:A10)" && editor.SelectedText == "A1:A10" &&
+                        reopened.Get("课表", "J11").Value == "", "Function insertion must only edit the draft.");
+                    editor.SelectedText = "I8:I9";
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
                         "Formula bar did not commit the sum.");
                     editor.Text = "=IFERROR(IF(COUNTIF(I8:I9,\">=60\")>0,ROUND(SUMIF(I8:I9,\">=60\")/2,0),1/0),0)";
-                    fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
+                    fx.Children.OfType<Button>().Single(b => Equals(b.Content, "应用公式")).RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "50", "Conditional formula bar calculation failed.");
                     void ClickLayout(string caption)
