@@ -48,4 +48,73 @@ internal sealed partial class WorkbookEditorWindow
         }
         catch (Exception ex) { note.Text = ex.Message; }
     }
+
+    private readonly StackPanel search = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
+    private readonly TextBox query = new() { Width = 155, ToolTip = "查找原始内容，含公式原文" };
+    private readonly CheckBox exact = new() { Content = "整格" };
+    private readonly CheckBox matchCase = new() { Content = "区分大小写" };
+    private readonly CheckBox formulas = new() { Content = "含公式原文", IsChecked = true };
+
+    private void SetupSearch(DockPanel body)
+    {
+        DockPanel.SetDock(search, Dock.Top);
+        body.Children.Add(search);
+        search.Children.Add(query);
+        search.Children.Add(exact);
+        search.Children.Add(matchCase);
+        search.Children.Add(formulas);
+        void ButtonFor(string label, Action action)
+        {
+            var button = new Button { Content = label, Margin = new Thickness(3), Padding = new Thickness(6, 2, 6, 2) };
+            button.Click += (_, _) => action();
+            search.Children.Add(button);
+        }
+        ButtonFor("上一处", () => Find(true));
+        ButtonFor("下一处", () => Find(false));
+        ButtonFor("关闭查找", CloseSearch);
+        PreviewKeyDown += (_, e) =>
+        {
+            if (saving) return;
+            if (e.Key == Key.F && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                if (Commit()) OpenSearch();
+            }
+            else if (search.IsVisible && e.Key == Key.Escape && search.IsKeyboardFocusWithin)
+            {
+                e.Handled = true;
+                CloseSearch();
+            }
+            else if (e.Key == Key.F3 || (query.IsKeyboardFocused && e.Key == Key.Enter))
+            {
+                e.Handled = true;
+                if (!search.IsVisible) { if (Commit()) OpenSearch(); }
+                else Find(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift));
+            }
+        };
+    }
+
+    private void OpenSearch()
+    {
+        search.Visibility = Visibility.Visible;
+        query.Focus();
+        query.SelectAll();
+    }
+
+    private void CloseSearch()
+    {
+        search.Visibility = Visibility.Collapsed;
+        grid.Focus();
+    }
+
+    private void Find(bool previous)
+    {
+        if (!Commit()) return;
+        if (query.Text.Length == 0) { OpenSearch(); return; }
+        var result = book.FindNext(current, query.Text, Position, previous,
+            exact.IsChecked == true, matchCase.IsChecked == true, formulas.IsChecked == true);
+        if (result is not { } at) { note.Text = "当前工作表没有匹配项。"; return; }
+        ShowBlock(at, true);
+        note.Text = $"找到 {current} · {at}";
+    }
 }
