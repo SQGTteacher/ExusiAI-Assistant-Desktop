@@ -113,6 +113,19 @@ public sealed class WorkbookEditsTests
             book.SetFormula("S", "E2", "=1/0");
             Assert.Equal("#DIV/0!", book.Display("S", "E1"));
             book.SetFormula("S", "E2", "");
+            book.SetFormula("S", "M3", "=" + string.Join("+", Enumerable.Repeat("IFERROR(A3,0)", 40)));
+            Assert.Equal("0", book.Display("S", "M3"));
+            book.SetFormula("S", "L1", "=IFERROR(SUM(1/0,2)+3,IFERROR(6/0,17))");
+            Assert.Equal("17", book.Display("S", "L1"));
+            book.SetFormula("S", "L2", "=IFERROR(6/M2,L1)");
+            Assert.Equal("17", book.Display("S", "L2"));
+            book.Set("S", "M2", "2", true);
+            Assert.Equal("3", book.Display("S", "L2"));
+            book.SetFormula("S", "L3", "=IFERROR(1,L3)");
+            Assert.Equal("1", book.Display("S", "L3"));
+            book.SetFormula("S", "L4", "=IFERROR(L4,0)");
+            Assert.Equal("#CYCLE!", book.Display("S", "L4"));
+            Assert.Throws<InvalidDataException>(() => book.SetFormula("S", "L3", "=IFERROR(1,2+)"));
             book.SetFormula("S", "H2", "=SUM(A1:A2,$A1,A$1,$A$1,1E2)");
             book.Fill("S", new(2, 8), new(2, 8), new(3, 8));
             Assert.Equal("=SUM(A2:A3,$A2,A$1,$A$1,1E2)", book.Get("S", "H3").Value);
@@ -126,6 +139,7 @@ public sealed class WorkbookEditsTests
             Assert.Equal("0", book.Display("S", "E1"));
             book.Save();
             var copy = new WorkbookEdits(path);
+            Assert.Equal("17", copy.Display("S", "L1"));
             Assert.Equal("120", copy.Display("S", "H3"));
             Assert.Equal("-16.5", copy.Display("S", "B3"));
             Assert.Equal("=SUM($A$1:A4,2*3)", copy.Get("S", "B1").Value);
