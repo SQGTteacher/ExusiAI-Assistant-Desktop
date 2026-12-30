@@ -12,9 +12,11 @@ namespace ExusiAI.FileViewer.Desktop;
 internal sealed partial class WorkbookEditorWindow : Window
 {
     private readonly WorkbookEdits book;
-    private readonly ComboBox sheet = new() { MinWidth = 128, MaxWidth = 220 };
+    private readonly Dictionary<string, TableCellAddress> lastPosition = new();
+    private TableCellAddress? navigationTarget;
+    private readonly ComboBox sheet = new() { Name = "WorkbookSheet", ToolTip = "Ctrl+PageUp / PageDown 切换工作表", MinWidth = 128, MaxWidth = 220 };
     private readonly ComboBox kind = new() { ItemsSource = new[] { "自动", "文本", "数字" }, SelectedIndex = 0 };
-    private readonly TextBox address = new() { Width = 86, ToolTip = "输入地址或区域（B2:D10）后回车" };
+    private readonly TextBox address = new() { Name = "WorkbookAddress", Width = 112, ToolTip = "输入 B2:D10 或 课表!B2，回车定位" };
     private readonly TextBlock note = new() { Margin = new Thickness(8), TextWrapping = TextWrapping.Wrap };
     private readonly DataGrid grid = new()
     {
@@ -277,14 +279,22 @@ internal sealed partial class WorkbookEditorWindow : Window
         {
             if (sheet.SelectedItem is not string name || name == current) return;
             if (current != "" && !Commit()) { sheet.SelectedItem = current; return; }
+            if (current != "" && grid.CurrentCell.Item is Line) lastPosition[current] = Position;
             current = name;
-            ShowBlock(new(1, 1), true);
+            ShowBlock(navigationTarget ?? lastPosition.GetValueOrDefault(name, new TableCellAddress(1, 1)), true);
         };
         sheet.SelectedItem = active;
         if (sheet.SelectedIndex < 0) sheet.SelectedIndex = 0;
         PreviewKeyDown += (_, e) =>
         {
             if (saving || Keyboard.Modifiers != ModifierKeys.Control) return;
+            if (e.Key is Key.PageUp or Key.PageDown)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat && Commit())
+                    sheet.SelectedIndex = Math.Clamp(sheet.SelectedIndex + (e.Key == Key.PageUp ? -1 : 1), 0, sheet.Items.Count - 1);
+                return;
+            }
             if (e.Key == Key.S) { e.Handled = true; if (Commit()) _ = SaveAsync(false); return; }
             if (Keyboard.FocusedElement is TextBox || e.Key is not (Key.V or Key.Z or Key.Y)) return;
             e.Handled = true;
@@ -350,8 +360,15 @@ internal sealed partial class WorkbookEditorWindow : Window
     {
         try
         {
-            var (a, b) = WorkbookEdits.ParseSelection(address.Text);
-            ShowBlock(a, true);
+            var (name, a, b) = book.NavigationTarget(current, address.Text);
+            if (name == current) ShowBlock(a, true);
+            else
+            {
+                navigationTarget = a;
+                try { sheet.SelectedItem = name; }
+                finally { navigationTarget = null; }
+                if (name != current) return;
+            }
             if (a == b) return;
             AppendRows((int)(b.Row - top + 1) - lines.Count);
             AppendColumns(b.Column - first + 2 - grid.Columns.Count);
