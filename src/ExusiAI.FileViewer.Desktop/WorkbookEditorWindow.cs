@@ -24,7 +24,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         HeadersVisibility = DataGridHeadersVisibility.Column, ClipboardCopyMode = DataGridClipboardCopyMode.ExcludeHeader
     };
     private readonly TextBox formula = new() { Name = "FormulaInput", Padding = new Thickness(5), MaxLength = 8193,
-        ToolTip = "支持 SUM、AVERAGE、MIN、MAX、COUNT、IF、ROUND、SUMIF、COUNTIF。\n例如 =IF(A1>=60,ROUND(A1,1),0)\n回车应用，Esc 取消。清空原公式可删除。" };
+        ToolTip = "支持 SUM、AVERAGE、MIN、MAX、COUNT、IF、IFERROR、ROUND、SUMIF、COUNTIF。\n例如 =IF(A1>=60,ROUND(A1,1),0)\n回车应用，Esc 取消。清空原公式可删除。" };
     private bool updatingFormula, pendingFormula;
     private string formulaAddress = "";
     private bool saving;

@@ -171,7 +171,7 @@ internal static class ViewerPackageProbe
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "141" && editor.Text == "=SUM(I8:I9)",
                         "Formula bar did not commit the sum.");
-                    editor.Text = "=IF(COUNTIF(I8:I9,\">=60\")>0,ROUND(SUMIF(I8:I9,\">=60\")/2,0),1/0)";
+                    editor.Text = "=IFERROR(IF(COUNTIF(I8:I9,\">=60\")>0,ROUND(SUMIF(I8:I9,\">=60\")/2,0),1/0),0)";
                     fx.Children.OfType<Button>().Single().RaiseEvent(new System.Windows.RoutedEventArgs(Button.ClickEvent));
                     window.UpdateLayout();
                     Require(reopened.Display("课表", "J11") == "50", "Conditional formula bar calculation failed.");

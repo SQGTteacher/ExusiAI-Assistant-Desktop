@@ -35,7 +35,7 @@ public sealed partial class WorkbookEdits
             return true;
         }
 
-        private static InvalidDataException Invalid() => new("请使用同表单元格、四则运算或 SUM、AVERAGE、MIN、MAX、COUNT、IF、ROUND、SUMIF、COUNTIF。");
+        private static InvalidDataException Invalid() => new("请使用同表单元格、四则运算或 SUM、AVERAGE、MIN、MAX、COUNT、IF、IFERROR、ROUND、SUMIF、COUNTIF。");
 
         public double Run()
         {
@@ -150,6 +150,7 @@ public sealed partial class WorkbookEdits
                 value = name switch
                 {
                     "IF" => Conditional(),
+                    "IFERROR" => IfError(),
                     "ROUND" => RoundNumber(),
                     "COUNTIF" or "SUMIF" => Filtered(name == "COUNTIF"),
                     "SUM" or "AVERAGE" or "COUNT" or "MIN" or "MAX" => Aggregate(name),
@@ -181,6 +182,39 @@ public sealed partial class WorkbookEdits
             "<>" => left != right,
             _ => left == right
         };
+
+        private double IfError()
+        {
+            // Find the argument boundary before evaluating. A thrown error can leave
+            // the cursor inside a nested function, well before its closing comma.
+            var active = read;
+            int start = cursor;
+            read = null;
+            try { Sum(); }
+            finally { read = active; }
+            int end = cursor;
+            double value = 0;
+            bool failed = false;
+            if (active != null)
+            {
+                cursor = start;
+                try { value = Sum(); }
+                catch (FormulaError error) when (error.Message is "#DIV/0!" or "#VALUE!" or "#NUM!")
+                {
+                    failed = true;
+                }
+                finally { cursor = end; }
+            }
+            if (!Take(',')) throw Invalid();
+            if (!failed) read = null;
+            try
+            {
+                var fallback = Sum();
+                if (!Take(')')) throw Invalid();
+                return failed ? fallback : value;
+            }
+            finally { read = active; }
+        }
 
         private double Conditional()
         {
