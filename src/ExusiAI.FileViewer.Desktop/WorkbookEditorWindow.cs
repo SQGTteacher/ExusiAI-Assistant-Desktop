@@ -177,6 +177,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         Add("右移", () => Shift(0, WidthBlock));
         bar.Children.Add(kind);
         Add("粘贴", Paste);
+        Add("清空内容", ClearSelected);
         Add("撤销", () => History(false));
         Add("重做", () => History(true));
         Add("加粗", () => Format(new(Bold: true)));
@@ -213,6 +214,15 @@ internal sealed partial class WorkbookEditorWindow : Window
         grid.Columns.Add(new DataGridTextColumn { Header = "#", Width = 75, IsReadOnly = true, Binding = new Binding("Number") });
         WireLayout();
         grid.FrozenColumnCount = 1;
+        grid.PreviewKeyDown += (_, e) =>
+        {
+            if (saving || Keyboard.FocusedElement is TextBox) return;
+            if (e.Key == Key.Delete && Keyboard.Modifiers == ModifierKeys.None)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat && Commit()) ClearSelected();
+            }
+        };
         grid.CurrentCellChanged += (_, _) => { if (grid.CurrentCell.Item is Line && !pendingFormula) { address.Text = Position.ToString(); ReadFormula(); } };
         grid.BeginningEdit += (_, e) =>
         {
