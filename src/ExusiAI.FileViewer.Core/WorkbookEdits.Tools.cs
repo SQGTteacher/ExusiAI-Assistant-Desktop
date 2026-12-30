@@ -36,4 +36,17 @@ public sealed partial class WorkbookEdits
         var totals = double.IsFinite(sum) ? $"合计 {sum:G15} · 平均 {sum / numbers:G15}" : "合计超出范围";
         return $"{label} · {totals} · 最小 {min:G15} · 最大 {max:G15}";
     }
+
+    public static (TableCellAddress Start, TableCellAddress End) ParseSelection(string input)
+    {
+        var parts = input.Trim().Split(':');
+        if (parts.Length > 2) throw new InvalidDataException("请输入单元格或区域，如 B2:D10。");
+        var a = Parse(parts[0].Trim().ToUpperInvariant());
+        var b = Parse(parts[^1].Trim().ToUpperInvariant());
+        var width = Math.Abs(a.Column - b.Column) + 1;
+        if (width > 128 || (Math.Abs(a.Row - b.Row) + 1) * width > 5000)
+            throw new InvalidDataException("一次最多定位 5000 格、128 列。");
+        return (new(Math.Min(a.Row, b.Row), Math.Min(a.Column, b.Column)),
+            new(Math.Max(a.Row, b.Row), Math.Max(a.Column, b.Column)));
+    }
 }
