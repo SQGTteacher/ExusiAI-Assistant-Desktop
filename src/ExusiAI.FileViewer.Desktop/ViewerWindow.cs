@@ -239,6 +239,11 @@ internal sealed class ViewerWindow : Window
             else
                 await viewer.SaveCurrentAsync();
         }
+        else if (control && e.Key == Key.H && viewer?.HasDocument == true)
+        {
+            e.Handled = true;
+            viewer.ReplaceText();
+        }
         else if (control && e.Key == Key.F && viewer?.HasDocument == true)
         {
             e.Handled = true;

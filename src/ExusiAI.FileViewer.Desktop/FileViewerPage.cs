@@ -209,6 +209,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button saveButton = CreateSecondaryButton("保存");
     private readonly Button saveAsButton = CreateSecondaryButton("另存为");
     private readonly Button editButton = CreateSecondaryButton("启用编辑");
+    private readonly Button replaceTextButton = CreateSecondaryButton("替换");
     private readonly Button sortLines = CreateSecondaryButton("行排序");
     private readonly Button uniqueLines = CreateSecondaryButton("行去重");
     private readonly Button removeBlankLines = CreateSecondaryButton("删除空行");
@@ -712,6 +713,9 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         var homeCommands = new WrapPanel { Orientation = Orientation.Horizontal };
         AddCommand(homeCommands, editButton);
         AddCommand(homeCommands, undoButton);
+        AddCommand(homeCommands, replaceTextButton);
+        replaceTextButton.ToolTip = "查找替换 · Ctrl+H";
+        replaceTextButton.Click += (_, _) => ReplaceText();
         AddCommand(homeCommands, sortLines);
         sortLines.Content = "行排序与编号";
         sortLines.ToolTip = "处理选区或全文，跳过空白行编号，移除格式为「数字. 空格」的行首编号";
@@ -3233,7 +3237,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
         var editing = editable && !textPreview.IsReadOnly && !markdownPreviewMode && !pagePreviewMode;
         undoButton.IsEnabled = editing;
-        sortLines.IsEnabled = uniqueLines.IsEnabled = removeBlankLines.IsEnabled = editing;
+        replaceTextButton.IsEnabled = sortLines.IsEnabled = uniqueLines.IsEnabled = removeBlankLines.IsEnabled = editing;
         redoButton.IsEnabled = editing;
         cutButton.IsEnabled = editing;
         pasteButton.IsEnabled = editing;
