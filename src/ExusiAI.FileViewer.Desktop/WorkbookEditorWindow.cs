@@ -184,6 +184,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         bar.Children.Add(kind);
         Add("粘贴", Paste);
         Add("转置复制", CopyTransposed);
+        Add("导出选区 CSV", ExportCsv);
         Add("选中重复值", SelectDuplicates);
         Add("清空内容", ClearSelected);
         Add("向下填充", () => FillSelected(false));
@@ -494,6 +495,48 @@ internal sealed partial class WorkbookEditorWindow : Window
             note.Text = $"已选中 {duplicates.Count} 组共 {matches.Length} 格，按显示值精确匹配，忽略空白。";
         }
         catch (Exception ex) { note.Text = ex.Message; }
+    }
+
+    private async void ExportCsv()
+    {
+        if (saving) return;
+        try
+        {
+            if (grid.SelectedCells.Count is < 1 or > 50000)
+                throw new InvalidOperationException("请选择 1 至 50000 个数据单元格。");
+            var cells = new Dictionary<(long, int), string>();
+            foreach (var cell in grid.SelectedCells)
+            {
+                var index = grid.Columns.IndexOf(cell.Column);
+                if (index < 1 || cell.Item is not Line line)
+                    throw new InvalidOperationException("请排除行号。");
+                var at = line.At(index - 1);
+                cells.Add((at.Row, at.Column), RenderValue(current, at.ToString()));
+            }
+            var csv = SelectionCsv.Encode(cells);
+            var dialog = new SaveFileDialog
+            {
+                Filter = "CSV 文件|*.csv", DefaultExt = ".csv",
+                FileName = Path.GetFileNameWithoutExtension(book.FilePath) + "-选区.csv",
+                Title = "导出显示值（疑似公式的文本会添加单引号）"
+            };
+            if (dialog.ShowDialog(this) != true) return;
+            var path = dialog.FileName;
+            if (!string.Equals(Path.GetExtension(path), ".csv", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("请使用 .csv 扩展名。");
+            saving = true;
+            IsEnabled = false;
+            var temp = Path.Combine(Path.GetDirectoryName(path)!, Path.GetRandomFileName());
+            try
+            {
+                await File.WriteAllTextAsync(temp, csv, new System.Text.UTF8Encoding(true));
+                File.Move(temp, path, true);
+            }
+            finally { File.Delete(temp); }
+            note.Text = $"已导出 {cells.Count} 格到 {path}";
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+        finally { saving = false; IsEnabled = true; }
     }
 
     private void CopyTransposed()
