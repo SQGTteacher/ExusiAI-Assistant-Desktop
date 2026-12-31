@@ -699,9 +699,6 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         AddCommand(viewCommands, previousSlideButton);
         AddCommand(viewCommands, slideNumberBox);
         AddCommand(viewCommands, nextSlideButton);
-        AddCommand(viewCommands, lessonToggle);
-        AddCommand(viewCommands, lessonReset);
-        lessonToggle.Visibility = lessonReset.Visibility = Visibility.Collapsed;
         lessonTick.Tick += (_, _) => ShowLessonTime();
         lessonToggle.Click += (_, _) =>
         {
@@ -774,7 +771,19 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         contentGrid.Children.Add(pagePreview);
         contentGrid.Children.Add(pdfPageScroll);
         contentGrid.Children.Add(tablePreview);
-        contentGrid.Children.Add(slideScroll);
+        // Keep timing controls outside the chrome hidden by F5 and outside the scrolling slide.
+        var slideHost = new DockPanel();
+        slideHost.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility))
+        {
+            Source = slideScroll, Mode = System.Windows.Data.BindingMode.OneWay
+        });
+        var timing = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        AddCommand(timing, lessonToggle);
+        AddCommand(timing, lessonReset);
+        DockPanel.SetDock(timing, Dock.Bottom);
+        slideHost.Children.Add(timing);
+        slideHost.Children.Add(slideScroll);
+        contentGrid.Children.Add(slideHost);
         contentGrid.Children.Add(welcomePanel);
         canvas.Child = contentGrid;
 
@@ -1257,7 +1266,6 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
                     previousSlideButton.Visibility = Visibility.Visible;
                     nextSlideButton.Visibility = Visibility.Visible;
                     slideNumberBox.Visibility = Visibility.Visible;
-                    lessonToggle.Visibility = lessonReset.Visibility = Visibility.Visible;
                     await NavigateSlideAsync(1);
                     await LoadMoreSlideThumbnailsAsync();
                     break;
@@ -3413,7 +3421,6 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private async Task CloseDocumentAsync()
     {
         ResetLessonTime();
-        lessonToggle.Visibility = lessonReset.Visibility = Visibility.Collapsed;
         statisticsTimer.Stop();
         CloseVideo();
         pageNavigationCancellation?.Cancel();
