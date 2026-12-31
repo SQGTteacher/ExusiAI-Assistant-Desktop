@@ -209,6 +209,8 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button saveButton = CreateSecondaryButton("保存");
     private readonly Button saveAsButton = CreateSecondaryButton("另存为");
     private readonly Button editButton = CreateSecondaryButton("启用编辑");
+    private readonly Button uniqueLines = CreateSecondaryButton("行去重");
+    private readonly Button removeBlankLines = CreateSecondaryButton("删除空行");
     private readonly Button undoButton = CreateSecondaryButton("撤销");
     private readonly Button redoButton = CreateSecondaryButton("重做");
     private readonly Button cutButton = CreateSecondaryButton("剪切");
@@ -678,6 +680,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         var homeCommands = new WrapPanel { Orientation = Orientation.Horizontal };
         AddCommand(homeCommands, editButton);
         AddCommand(homeCommands, undoButton);
+        AddCommand(homeCommands, uniqueLines);
+        AddCommand(homeCommands, removeBlankLines);
+        uniqueLines.Click += (_, _) => CleanLines(true);
+        removeBlankLines.Click += (_, _) => CleanLines(false);
+        uniqueLines.ToolTip = removeBlankLines.ToolTip = "处理选中文本，未选中时处理全文，可撤销";
         AddCommand(homeCommands, redoButton);
         AddCommand(homeCommands, cutButton);
         AddCommand(homeCommands, copyButton);
@@ -2602,6 +2609,25 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         status.Text = $"搜索结果 {next + 1:N0} / {searchResults.Count:N0}";
     }
 
+    private void CleanLines(bool distinct)
+    {
+        if (document is not IEditableTextDocument || !textPreviewFullyLoaded ||
+            textPreview.IsReadOnly || markdownPreviewMode || pagePreviewMode) return;
+        var all = textPreview.SelectionLength == 0;
+        var start = all ? 0 : textPreview.SelectionStart;
+        var input = all ? textPreview.Text : textPreview.SelectedText;
+        var result = LineCleanup.Apply(input, distinct);
+        if (result == input) { status.Text = "没有需要删除的行"; return; }
+        textPreview.Focus();
+        using (textPreview.DeclareChangeBlock())
+        {
+            textPreview.Select(start, input.Length);
+            textPreview.SelectedText = result;
+        }
+        textPreview.Select(start, all ? 0 : result.Length);
+        status.Text = "已整理文本行，可按 Ctrl+Z 撤销";
+    }
+
     private void ToggleTextWrapping()
     {
         textPreview.TextWrapping = textPreview.TextWrapping == TextWrapping.NoWrap
@@ -3103,6 +3129,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
         var editing = editable && !textPreview.IsReadOnly && !markdownPreviewMode && !pagePreviewMode;
         undoButton.IsEnabled = editing;
+        uniqueLines.IsEnabled = removeBlankLines.IsEnabled = editing;
         redoButton.IsEnabled = editing;
         cutButton.IsEnabled = editing;
         pasteButton.IsEnabled = editing;
