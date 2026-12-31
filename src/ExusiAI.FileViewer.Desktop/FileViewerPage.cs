@@ -225,6 +225,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         ItemsSource = new[] { "正计时", "倒计时 1 分", "倒计时 3 分", "倒计时 5 分", "倒计时 10 分", "倒计时 15 分" },
         SelectedIndex = 0, ToolTip = "切换模式会重新计时"
     };
+    private readonly Button historyBack = CreateSecondaryButton("后退");
+    private readonly Button historyForward = CreateSecondaryButton("前进");
+    private readonly List<int> slideTrail = new();
+    private int trailIndex = -1;
+    private long slideRequest;
     private readonly LessonClock lessonClock = new();
     private readonly System.Windows.Threading.DispatcherTimer lessonTick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly Button lessonToggle = CreateSecondaryButton("开始计时");
@@ -829,6 +834,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             Source = slideScroll, Mode = System.Windows.Data.BindingMode.OneWay
         });
         var timing = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        AddCommand(timing, historyBack);
+        AddCommand(timing, historyForward);
+        historyBack.Click += async (_, _) => await FollowTrailAsync(-1);
+        historyForward.Click += async (_, _) => await FollowTrailAsync(1);
+        UpdateTrail();
         AddCommand(timing, lessonMode);
         AddCommand(timing, lessonToggle);
         AddCommand(timing, lessonReset);
@@ -1490,7 +1500,22 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         }
     }
 
-    private async Task NavigateSlideAsync(int slideNumber)
+    private void UpdateTrail()
+    {
+        historyBack.IsEnabled = trailIndex > 0;
+        historyForward.IsEnabled = trailIndex >= 0 && trailIndex + 1 < slideTrail.Count;
+        historyBack.ToolTip = historyBack.IsEnabled ? $"返回第 {slideTrail[trailIndex - 1]} 页" : "没有更早的位置";
+        historyForward.ToolTip = historyForward.IsEnabled ? $"前往第 {slideTrail[trailIndex + 1]} 页" : "没有后续位置";
+    }
+
+    private Task FollowTrailAsync(int offset)
+    {
+        int index = trailIndex + offset;
+        return index >= 0 && index < slideTrail.Count
+            ? NavigateSlideAsync(slideTrail[index], index) : Task.CompletedTask;
+    }
+
+    private async Task NavigateSlideAsync(int slideNumber, int? historyIndex = null)
     {
         if (document is not ISlidePreviewDocument slides || loadCancellation is null) return;
         if (operationCancellation is not null)
@@ -1508,6 +1533,8 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             return;
         }
 
+        var request = ++slideRequest;
+        historyBack.IsEnabled = historyForward.IsEnabled = false;
         previousSlideButton.IsEnabled = false;
         nextSlideButton.IsEnabled = false;
         slideNumberBox.IsEnabled = false;
@@ -1519,10 +1546,12 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             var slide = await slides.ReadSlideAsync(slideNumber, loadCancellation.Token);
             timer.Stop();
 
+            if (request != slideRequest || !ReferenceEquals(document, slides) || disposed) return;
             currentSlideNumber = slide.SlideNumber;
             slideNumberBox.Text = slide.SlideNumber.ToString(CultureInfo.CurrentCulture);
             RenderSlide(slide);
             AnimateSlideTransition(slide.Transition);
+            trailIndex = SlideTrail.Record(slideTrail, trailIndex, currentSlideNumber, historyIndex);
             var thumbnail = slideThumbnails.FirstOrDefault(item => item.SlideNumber == currentSlideNumber);
             if (thumbnail is not null)
             {
@@ -1538,18 +1567,22 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         }
         catch (OperationCanceledException)
         {
-            status.Text = "已取消加载。";
+            if (request == slideRequest) status.Text = "已取消加载。";
         }
         catch (InvalidDataException exception)
         {
-            status.Text = $"PPTX 被安全拒绝：{exception.Message}";
+            if (request == slideRequest) status.Text = $"PPTX 被安全拒绝：{exception.Message}";
         }
         finally
         {
-            cancelButton.IsEnabled = false;
-            slideNumberBox.IsEnabled = true;
-            previousSlideButton.IsEnabled = currentSlideNumber > 1;
-            nextSlideButton.IsEnabled = currentSlideNumber > 0 && currentSlideNumber < slides.SlideCount;
+            if (request == slideRequest && ReferenceEquals(document, slides) && !disposed)
+            {
+                UpdateTrail();
+                cancelButton.IsEnabled = false;
+                slideNumberBox.IsEnabled = true;
+                previousSlideButton.IsEnabled = currentSlideNumber > 1;
+                nextSlideButton.IsEnabled = currentSlideNumber > 0 && currentSlideNumber < slides.SlideCount;
+            }
         }
     }
 
@@ -3558,6 +3591,10 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
     private async Task CloseDocumentAsync()
     {
+        slideRequest++;
+        slideTrail.Clear();
+        trailIndex = -1;
+        UpdateTrail();
         lessonMode.SelectedIndex = 0;
         ResetLessonTime();
         statisticsTimer.Stop();
