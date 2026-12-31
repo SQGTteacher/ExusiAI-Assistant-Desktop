@@ -220,6 +220,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button selectAllButton = CreateSecondaryButton("全选");
     private readonly Button resetZoomButton = CreateSecondaryButton("重置缩放");
     private readonly Button loadMoreButton = CreateSecondaryButton("加载下一页");
+    private readonly ComboBox lessonMode = new()
+    {
+        ItemsSource = new[] { "正计时", "倒计时 1 分", "倒计时 3 分", "倒计时 5 分", "倒计时 10 分", "倒计时 15 分" },
+        SelectedIndex = 0, ToolTip = "切换模式会重新计时"
+    };
     private readonly LessonClock lessonClock = new();
     private readonly System.Windows.Threading.DispatcherTimer lessonTick = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private readonly Button lessonToggle = CreateSecondaryButton("开始计时");
@@ -734,9 +739,12 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         AddCommand(viewCommands, previousSlideButton);
         AddCommand(viewCommands, slideNumberBox);
         AddCommand(viewCommands, nextSlideButton);
+        lessonMode.SelectionChanged += (_, _) => ResetLessonTime();
         lessonTick.Tick += (_, _) => ShowLessonTime();
         lessonToggle.Click += (_, _) =>
         {
+            if (LessonDuration > TimeSpan.Zero && lessonClock.Elapsed >= LessonDuration)
+                lessonClock.Reset();
             lessonClock.Toggle();
             lessonTick.IsEnabled = lessonClock.Running;
             ShowLessonTime();
@@ -813,6 +821,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             Source = slideScroll, Mode = System.Windows.Data.BindingMode.OneWay
         });
         var timing = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        AddCommand(timing, lessonMode);
         AddCommand(timing, lessonToggle);
         AddCommand(timing, lessonReset);
         DockPanel.SetDock(timing, Dock.Bottom);
@@ -3511,9 +3520,24 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         documentCanvas.BorderThickness = visible ? new Thickness(0) : new Thickness(1);
     }
 
+    internal bool LessonMenuOpen => lessonMode.IsDropDownOpen;
+    internal bool LessonSelectorActive => LessonMenuOpen || lessonMode.IsKeyboardFocusWithin;
+
+    private TimeSpan LessonDuration => TimeSpan.FromMinutes(lessonMode.SelectedIndex switch
+    {
+        1 => 1, 2 => 3, 3 => 5, 4 => 10, 5 => 15, _ => 0
+    });
+
     private void ShowLessonTime()
     {
-        var time = lessonClock.Elapsed;
+        var time = LessonCountdown.Display(LessonDuration, lessonClock.Elapsed);
+        if (LessonDuration > TimeSpan.Zero && time == TimeSpan.Zero)
+        {
+            lessonTick.Stop();
+            if (lessonClock.Running) lessonClock.Toggle();
+            lessonToggle.Content = "时间到 · 重新开始";
+            return;
+        }
         lessonToggle.Content = $"{(lessonClock.Running ? "暂停" : "继续")} {(int)time.TotalMinutes:00}:{time.Seconds:00}";
     }
 
@@ -3521,11 +3545,12 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     {
         lessonTick.Stop();
         lessonClock.Reset();
-        lessonToggle.Content = "开始计时";
+        lessonToggle.Content = LessonDuration == TimeSpan.Zero ? "开始计时" : $"开始 {LessonDuration.Minutes:00}:00";
     }
 
     private async Task CloseDocumentAsync()
     {
+        lessonMode.SelectedIndex = 0;
         ResetLessonTime();
         statisticsTimer.Stop();
         CloseVideo();
