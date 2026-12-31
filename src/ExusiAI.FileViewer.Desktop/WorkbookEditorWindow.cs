@@ -184,6 +184,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         bar.Children.Add(kind);
         Add("粘贴", Paste);
         Add("转置复制", CopyTransposed);
+        Add("选中重复值", SelectDuplicates);
         Add("清空内容", ClearSelected);
         Add("向下填充", () => FillSelected(false));
         Add("向右填充", () => FillSelected(true));
@@ -458,6 +459,39 @@ internal sealed partial class WorkbookEditorWindow : Window
                 var index = (int)(at.Number - top);
                 grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[index], item.Column));
             }
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+    }
+
+    private void SelectDuplicates()
+    {
+        if (grid.SelectedCells.Count is < 2 or > 5000)
+        {
+            note.Text = "请选择 2 至 5000 个数据单元格。";
+            return;
+        }
+        try
+        {
+            var cells = grid.SelectedCells.ToArray();
+            var values = new List<string>(cells.Length);
+            foreach (var cell in cells)
+            {
+                var column = grid.Columns.IndexOf(cell.Column);
+                if (column < 1 || cell.Item is not Line line)
+                {
+                    note.Text = "请排除行号列。";
+                    return;
+                }
+                values.Add(RenderValue(current, line.At(column - 1).ToString()));
+            }
+            var duplicates = DuplicateValues.Find(values);
+            if (duplicates.Count == 0) { note.Text = "选区内没有重复的非空显示值。"; return; }
+            var matches = cells.Where((_, i) => duplicates.Contains(values[i])).ToArray();
+            grid.CurrentCell = matches[0];
+            grid.SelectedCells.Clear();
+            foreach (var match in matches) grid.SelectedCells.Add(match);
+            grid.ScrollIntoView(matches[0].Item, matches[0].Column);
+            note.Text = $"已选中 {duplicates.Count} 组共 {matches.Length} 格，按显示值精确匹配，忽略空白。";
         }
         catch (Exception ex) { note.Text = ex.Message; }
     }
