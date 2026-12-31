@@ -611,7 +611,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             await RefreshRecentFilesAsync();
             await RefreshWelcomeAsync();
         };
-        Unloaded += (_, _) => loadCancellation?.Cancel();
+        Unloaded += (_, _) => { StopShow(); loadCancellation?.Cancel(); };
     }
 
     private FrameworkElement BuildLayout()
@@ -837,7 +837,11 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         {
             Source = slideScroll, Mode = System.Windows.Data.BindingMode.OneWay
         });
-        var timing = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var timing = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        AddCommand(timing, showToggle);
+        AddCommand(timing, showStop);
+        showToggle.Click += async (_, _) => await ToggleShowAsync();
+        showStop.Click += (_, _) => StopShow();
         AddCommand(timing, historyBack);
         AddCommand(timing, historyForward);
         historyBack.Click += async (_, _) => await FollowTrailAsync(-1);
@@ -1519,13 +1523,14 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             ? NavigateSlideAsync(slideTrail[index], index) : Task.CompletedTask;
     }
 
-    private async Task NavigateSlideAsync(int slideNumber, int? historyIndex = null)
+    private async Task<bool> NavigateSlideAsync(int slideNumber, int? historyIndex = null, CancellationToken? automatic = null)
     {
-        if (document is not ISlidePreviewDocument slides || loadCancellation is null) return;
+        if (automatic is null) StopShow();
+        if (document is not ISlidePreviewDocument slides || loadCancellation is null) return false;
         if (operationCancellation is not null)
         {
             status.Text = "请先等待当前导出或缩略导航加载完成，或点击取消。";
-            return;
+            return false;
         }
 
         if (slideNumber < 1 || slideNumber > slides.SlideCount)
@@ -1534,7 +1539,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             slideNumberBox.Text = currentSlideNumber > 0
                 ? currentSlideNumber.ToString(CultureInfo.CurrentCulture)
                 : string.Empty;
-            return;
+            return false;
         }
 
         var request = ++slideRequest;
@@ -1550,7 +1555,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             var slide = await slides.ReadSlideAsync(slideNumber, loadCancellation.Token);
             timer.Stop();
 
-            if (request != slideRequest || !ReferenceEquals(document, slides) || disposed) return;
+            if (automatic?.IsCancellationRequested == true || request != slideRequest || !ReferenceEquals(document, slides) || disposed) return false;
             currentSlideNumber = slide.SlideNumber;
             slideNumberBox.Text = slide.SlideNumber.ToString(CultureInfo.CurrentCulture);
             RenderSlide(slide);
@@ -1568,6 +1573,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             documentMeta.Text = $"{document.Info.FormatName} · 幻灯片 {slide.SlideNumber:N0} / {slides.SlideCount:N0}";
             status.Text = $"切页 {timer.ElapsedMilliseconds:N0} ms · 相邻页后台预热 · 有界缓存";
             _ = PrewarmAdjacentSlidesAsync(slides, slide.SlideNumber, loadCancellation.Token);
+            return true;
         }
         catch (OperationCanceledException)
         {
@@ -1588,6 +1594,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
                 nextSlideButton.IsEnabled = currentSlideNumber > 0 && currentSlideNumber < slides.SlideCount;
             }
         }
+        return false;
     }
 
     private void ApplyZoom()
@@ -1771,6 +1778,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
     private async Task PlayEmbeddedVideoAsync(SlideVideoPreview video)
     {
+        StopShow();
         if (document is not IEmbeddedVideoDocument media || loadCancellation is null) return;
         if (embeddedVideoLoading) return;
         embeddedVideoLoading = true;
@@ -3614,6 +3622,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
     private async Task CloseDocumentAsync()
     {
+        StopShow();
         slideRequest++;
         slideTrail.Clear();
         trailIndex = -1;
@@ -3768,6 +3777,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     public void Dispose()
     {
         if (disposed) return;
+        StopShow();
         disposed = true;
         lessonTick.Stop();
         CloseVideo();
