@@ -209,6 +209,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button saveButton = CreateSecondaryButton("保存");
     private readonly Button saveAsButton = CreateSecondaryButton("另存为");
     private readonly Button editButton = CreateSecondaryButton("启用编辑");
+    private readonly Button sortLines = CreateSecondaryButton("行排序");
     private readonly Button uniqueLines = CreateSecondaryButton("行去重");
     private readonly Button removeBlankLines = CreateSecondaryButton("删除空行");
     private readonly Button undoButton = CreateSecondaryButton("撤销");
@@ -701,6 +702,16 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         var homeCommands = new WrapPanel { Orientation = Orientation.Horizontal };
         AddCommand(homeCommands, editButton);
         AddCommand(homeCommands, undoButton);
+        AddCommand(homeCommands, sortLines);
+        sortLines.ToolTip = "按当前语言排序选区或全文，保留重复行";
+        var orderMenu = new ContextMenu { PlacementTarget = sortLines, Placement = PlacementMode.Bottom };
+        foreach (var label in new[] { "升序", "降序", "反转行序" })
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (_, _) => TransformLines(input => LineOrdering.Apply(input, label == "降序", label == "反转行序"));
+            orderMenu.Items.Add(item);
+        }
+        sortLines.Click += (_, _) => orderMenu.IsOpen = true;
         AddCommand(homeCommands, uniqueLines);
         AddCommand(homeCommands, removeBlankLines);
         uniqueLines.Click += (_, _) => CleanLines(true);
@@ -2650,15 +2661,17 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         status.Text = $"搜索结果 {next + 1:N0} / {searchResults.Count:N0}";
     }
 
-    private void CleanLines(bool distinct)
+    private void CleanLines(bool distinct) => TransformLines(input => LineCleanup.Apply(input, distinct));
+
+    private void TransformLines(Func<string, string> transform)
     {
         if (document is not IEditableTextDocument || !textPreviewFullyLoaded ||
             textPreview.IsReadOnly || markdownPreviewMode || pagePreviewMode) return;
         var all = textPreview.SelectionLength == 0;
         var start = all ? 0 : textPreview.SelectionStart;
         var input = all ? textPreview.Text : textPreview.SelectedText;
-        var result = LineCleanup.Apply(input, distinct);
-        if (result == input) { status.Text = "没有需要删除的行"; return; }
+        var result = transform(input);
+        if (result == input) { status.Text = "文本行没有变化"; return; }
         textPreview.Focus();
         using (textPreview.DeclareChangeBlock())
         {
@@ -3170,7 +3183,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
         var editing = editable && !textPreview.IsReadOnly && !markdownPreviewMode && !pagePreviewMode;
         undoButton.IsEnabled = editing;
-        uniqueLines.IsEnabled = removeBlankLines.IsEnabled = editing;
+        sortLines.IsEnabled = uniqueLines.IsEnabled = removeBlankLines.IsEnabled = editing;
         redoButton.IsEnabled = editing;
         cutButton.IsEnabled = editing;
         pasteButton.IsEnabled = editing;
