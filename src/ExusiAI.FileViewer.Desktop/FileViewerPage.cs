@@ -3430,7 +3430,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             return Task.CompletedTask;
         }
 
-        foreach (var item in recent.Take(10))
+        foreach (var item in recent)
         {
             var row = new Grid();
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(36) });
@@ -3450,7 +3450,44 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             button.BorderThickness = new Thickness(0, 0, 0, 1);
             button.SetResourceReference(Control.BorderBrushProperty, "BorderBrush");
             button.Click += async (_, _) => await OpenAsync(item.Path);
-            welcomeContent.Children.Add(button);
+            var actions = new DockPanel();
+            var copy = CreateSecondaryButton("复制路径");
+            var forget = CreateSecondaryButton("移除");
+            forget.ToolTip = "仅从最近记录移除，保留原文件";
+            copy.Click += (_, _) =>
+            {
+                try { Clipboard.SetText(item.Path); copy.Content = "已复制"; }
+                catch (System.Runtime.InteropServices.ExternalException) { copy.Content = "复制失败，请重试"; }
+            };
+            forget.Click += async (_, _) =>
+            {
+                forget.IsEnabled = false;
+                try
+                {
+                    await recentFilesStore.RemoveAsync(item.Path);
+                    if (disposed) return;
+                    await RefreshRecentFilesAsync();
+                    if (recentEntries.Any(entry => string.Equals(entry.Path, item.Path, StringComparison.OrdinalIgnoreCase)))
+                        throw new IOException("记录仍存在，请检查历史文件写入权限后重试。");
+                    if (!disposed && welcomePanel.Visibility == Visibility.Visible && document is null)
+                        await RefreshWelcomeAsync();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                {
+                    forget.IsEnabled = true;
+                    forget.Content = "重试移除";
+                    forget.ToolTip = ex.Message;
+                }
+            };
+            foreach (var action in new[] { forget, copy })
+            {
+                DockPanel.SetDock(action, Dock.Right);
+                action.VerticalAlignment = VerticalAlignment.Center;
+                action.Margin = new Thickness(5, 0, 0, 0);
+                actions.Children.Add(action);
+            }
+            actions.Children.Add(button);
+            welcomeContent.Children.Add(actions);
         }
 
         return Task.CompletedTask;

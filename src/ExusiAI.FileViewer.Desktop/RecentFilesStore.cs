@@ -62,7 +62,7 @@ internal sealed class RecentFilesStore
         {
             var entries = await LoadCoreAsync(cancellationToken);
             await SaveCoreAsync(
-                entries.Where(entry => !string.Equals(entry.Path, path, StringComparison.OrdinalIgnoreCase)).ToArray(),
+                ExusiAI.FileViewer.Core.RecentHistory.Without(entries, entry => entry.Path, path),
                 cancellationToken);
         }
         finally { gate.Release(); }
