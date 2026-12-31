@@ -217,6 +217,10 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button selectAllButton = CreateSecondaryButton("全选");
     private readonly Button resetZoomButton = CreateSecondaryButton("重置缩放");
     private readonly Button loadMoreButton = CreateSecondaryButton("加载下一页");
+    private readonly LessonClock lessonClock = new();
+    private readonly System.Windows.Threading.DispatcherTimer lessonTick = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly Button lessonToggle = CreateSecondaryButton("开始计时");
+    private readonly Button lessonReset = CreateSecondaryButton("归零");
     private readonly Button previousSlideButton = CreateSecondaryButton("上一页");
     private readonly Button nextSlideButton = CreateSecondaryButton("下一页");
     private readonly Button cancelButton = CreateSecondaryButton("取消");
@@ -695,6 +699,17 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         AddCommand(viewCommands, previousSlideButton);
         AddCommand(viewCommands, slideNumberBox);
         AddCommand(viewCommands, nextSlideButton);
+        AddCommand(viewCommands, lessonToggle);
+        AddCommand(viewCommands, lessonReset);
+        lessonToggle.Visibility = lessonReset.Visibility = Visibility.Collapsed;
+        lessonTick.Tick += (_, _) => ShowLessonTime();
+        lessonToggle.Click += (_, _) =>
+        {
+            lessonClock.Toggle();
+            lessonTick.IsEnabled = lessonClock.Running;
+            ShowLessonTime();
+        };
+        lessonReset.Click += (_, _) => ResetLessonTime();
         AddCommand(viewCommands, loadMoreButton);
         AddCommand(viewCommands, cancelButton);
         AddCommand(viewCommands, resetZoomButton);
@@ -1242,6 +1257,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
                     previousSlideButton.Visibility = Visibility.Visible;
                     nextSlideButton.Visibility = Visibility.Visible;
                     slideNumberBox.Visibility = Visibility.Visible;
+                    lessonToggle.Visibility = lessonReset.Visibility = Visibility.Visible;
                     await NavigateSlideAsync(1);
                     await LoadMoreSlideThumbnailsAsync();
                     break;
@@ -3381,8 +3397,23 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         documentCanvas.BorderThickness = visible ? new Thickness(0) : new Thickness(1);
     }
 
+    private void ShowLessonTime()
+    {
+        var time = lessonClock.Elapsed;
+        lessonToggle.Content = $"{(lessonClock.Running ? "暂停" : "继续")} {(int)time.TotalMinutes:00}:{time.Seconds:00}";
+    }
+
+    private void ResetLessonTime()
+    {
+        lessonTick.Stop();
+        lessonClock.Reset();
+        lessonToggle.Content = "开始计时";
+    }
+
     private async Task CloseDocumentAsync()
     {
+        ResetLessonTime();
+        lessonToggle.Visibility = lessonReset.Visibility = Visibility.Collapsed;
         statisticsTimer.Stop();
         CloseVideo();
         pageNavigationCancellation?.Cancel();
@@ -3532,6 +3563,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        lessonTick.Stop();
         CloseVideo();
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
