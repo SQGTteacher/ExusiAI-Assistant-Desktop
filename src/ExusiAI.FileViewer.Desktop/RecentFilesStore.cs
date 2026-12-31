@@ -3,7 +3,7 @@ using System.Text.Json;
 
 namespace ExusiAI.FileViewer.Desktop;
 
-internal sealed record RecentFileEntry(string Path, string DisplayName, DateTimeOffset LastOpenedUtc);
+internal sealed record RecentFileEntry(string Path, string DisplayName, DateTimeOffset LastOpenedUtc, bool Pinned = false);
 
 internal sealed class RecentFilesStore
 {
@@ -24,7 +24,8 @@ internal sealed class RecentFilesStore
             var filtered = entries
                 .Where(entry => File.Exists(entry.Path))
                 .DistinctBy(entry => entry.Path, StringComparer.OrdinalIgnoreCase)
-                .OrderByDescending(entry => entry.LastOpenedUtc)
+                .OrderByDescending(entry => entry.Pinned)
+                .ThenByDescending(entry => entry.LastOpenedUtc)
                 .Take(MaximumEntries)
                 .ToArray();
 
@@ -45,12 +46,31 @@ internal sealed class RecentFilesStore
         try
         {
             var entries = await LoadCoreAsync(cancellationToken);
+            var pinned = entries.Any(entry => entry.Pinned && string.Equals(entry.Path, fullPath, StringComparison.OrdinalIgnoreCase));
             var updated = entries
                 .Where(entry => !string.Equals(entry.Path, fullPath, StringComparison.OrdinalIgnoreCase) && File.Exists(entry.Path))
-                .Prepend(new RecentFileEntry(fullPath, Path.GetFileName(fullPath), DateTimeOffset.UtcNow))
+                .Prepend(new RecentFileEntry(fullPath, Path.GetFileName(fullPath), DateTimeOffset.UtcNow, pinned))
+                .OrderByDescending(entry => entry.Pinned)
+                .ThenByDescending(entry => entry.LastOpenedUtc)
                 .Take(MaximumEntries)
                 .ToArray();
             await SaveCoreAsync(updated, cancellationToken);
+        }
+        finally { gate.Release(); }
+    }
+
+    public async Task SetPinnedAsync(string path, bool pinned)
+    {
+        await gate.WaitAsync();
+        try
+        {
+            var entries = await LoadCoreAsync(default);
+            var updated = ExusiAI.FileViewer.Core.RecentPins.Change(entries, path, pinned,
+                item => item.Path, item => item.Pinned, (item, value) => item with { Pinned = value });
+            await SaveCoreAsync(updated, default);
+            var saved = await LoadCoreAsync(default);
+            if (!saved.Any(item => string.Equals(item.Path, path, StringComparison.OrdinalIgnoreCase) && item.Pinned == pinned))
+                throw new IOException("未能保存置顶状态，请检查历史文件权限。");
         }
         finally { gate.Release(); }
     }

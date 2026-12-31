@@ -3502,6 +3502,25 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             button.Click += async (_, _) => await OpenAsync(item.Path);
             var actions = new DockPanel();
             var copy = CreateSecondaryButton("复制路径");
+            var pin = CreateSecondaryButton(item.Pinned ? "取消置顶" : "置顶");
+            pin.ToolTip = "最多置顶 6 个文件";
+            pin.Click += async (_, _) =>
+            {
+                pin.IsEnabled = false;
+                try
+                {
+                    await recentFilesStore.SetPinnedAsync(item.Path, !item.Pinned);
+                    if (disposed) return;
+                    await RefreshRecentFilesAsync();
+                    if (!disposed && welcomePanel.Visibility == Visibility.Visible && document is null)
+                        await RefreshWelcomeAsync();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    MessageBox.Show(ex.Message, "最近文件", MessageBoxButton.OK, MessageBoxImage.Information);
+                }
+                finally { pin.IsEnabled = true; }
+            };
             var forget = CreateSecondaryButton("移除");
             forget.ToolTip = "仅从最近记录移除，保留原文件";
             copy.Click += (_, _) =>
@@ -3529,7 +3548,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
                     forget.ToolTip = ex.Message;
                 }
             };
-            foreach (var action in new[] { forget, copy })
+            foreach (var action in new[] { forget, copy, pin })
             {
                 DockPanel.SetDock(action, Dock.Right);
                 action.VerticalAlignment = VerticalAlignment.Center;
