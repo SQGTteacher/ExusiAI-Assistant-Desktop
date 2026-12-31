@@ -24,6 +24,8 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
     private bool dragging;
     private bool updating;
     private int generation;
+    private readonly ExusiAI.FileViewer.Core.PlaybackRange range = new();
+    private readonly TextBlock marks = new() { VerticalAlignment = VerticalAlignment.Center };
 
     public VideoPreviewControl()
     {
@@ -41,7 +43,34 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         controls.Children.Add(volume);
         controls.Children.Add(seek);
         SetRow(controls, 1); Children.Add(controls);
-        SetRow(message, 2); Children.Add(message);
+        var footer = new WrapPanel();
+        footer.Children.Add(message);
+        var start = new Button { Content = "设 A", Margin = new Thickness(4) };
+        var end = new Button { Content = "设 B 并循环", Margin = new Thickness(4) };
+        var reset = new Button { Content = "取消循环", Margin = new Thickness(4) };
+        footer.Children.Add(start);
+        footer.Children.Add(end);
+        footer.Children.Add(reset);
+        footer.Children.Add(marks);
+        SetRow(footer, 2);
+        Children.Add(footer);
+        start.Click += (_, _) =>
+        {
+            if (player?.IsSeekable != true || player.Time < 0) { marks.Text = "请先播放可定位的视频"; return; }
+            range.Begin(player.Time);
+            marks.Text = $"A {TimeSpan.FromMilliseconds(range.Start!.Value):g}";
+        };
+        end.Click += (_, _) =>
+        {
+            if (player?.IsSeekable != true || !range.Finish(player.Time, player.Length))
+            {
+                marks.Text = "请先设 A，B 至少晚 1 秒，距片尾至少 1 秒";
+                return;
+            }
+            player.Time = range.Start!.Value;
+            marks.Text = $"循环 {TimeSpan.FromMilliseconds(range.Start!.Value):g} – {TimeSpan.FromMilliseconds(range.End!.Value):g}";
+        };
+        reset.Click += (_, _) => ClearRange();
         play.Click += (_, _) =>
         {
             if (player is null) return;
@@ -49,7 +78,7 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
             else if (!player.Play()) message.Text = "无法播放：视频损坏或解码器不支持此文件。";
             else timer.Start();
         };
-        stop.Click += (_, _) => { player?.Stop(); seek.Value = 0; play.Content = "播放"; };
+        stop.Click += (_, _) => { ClearRange(); player?.Stop(); seek.Value = 0; play.Content = "播放"; };
         volume.ValueChanged += (_, _) => { if (player is not null) player.Volume = (int)volume.Value; };
         seek.AddHandler(Thumb.DragStartedEvent, new DragStartedEventHandler((_, _) => dragging = true));
         seek.AddHandler(Thumb.DragCompletedEvent, new DragCompletedEventHandler((_, _) =>
@@ -65,6 +94,8 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         {
             if (player is null) return;
             updating = true;
+            if (!dragging && player.IsPlaying && player.IsSeekable && range.SeekTarget(player.Time) is long target)
+                player.Time = target;
             seek.Maximum = Math.Max(1, player.Length);
             seek.IsEnabled = player.IsSeekable;
             if (!dragging) seek.Value = Math.Clamp(player.Time, 0, seek.Maximum);
@@ -105,8 +136,16 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         }
     }
 
+    private void ClearRange()
+    {
+        range.Reset();
+        marks.Text = "";
+    }
+
     public void Close()
     {
+        ClearRange();
+        dragging = false;
         generation++;
         timer.Stop();
         view.MediaPlayer = null;
