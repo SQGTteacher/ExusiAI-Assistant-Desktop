@@ -708,7 +708,8 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         AddCommand(homeCommands, editButton);
         AddCommand(homeCommands, undoButton);
         AddCommand(homeCommands, sortLines);
-        sortLines.ToolTip = "按当前语言排序选区或全文，保留重复行";
+        sortLines.Content = "行排序与编号";
+        sortLines.ToolTip = "处理选区或全文，跳过空白行编号，移除格式为「数字. 空格」的行首编号";
         var orderMenu = new ContextMenu { PlacementTarget = sortLines, Placement = PlacementMode.Bottom };
         foreach (var label in new[] { "升序", "降序", "反转行序" })
         {
@@ -716,6 +717,13 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
             item.Click += (_, _) => TransformLines(input => LineOrdering.Apply(input, label == "降序", label == "反转行序"));
             orderMenu.Items.Add(item);
         }
+        orderMenu.Items.Add(new Separator());
+        var numberLines = new MenuItem { Header = "添加编号（跳过空白行）" };
+        var stripNumbers = new MenuItem { Header = "移除行首编号（1. ）" };
+        numberLines.Click += (_, _) => TransformLines(input => LineNumbers.Apply(input, false));
+        stripNumbers.Click += (_, _) => TransformLines(input => LineNumbers.Apply(input, true));
+        orderMenu.Items.Add(numberLines);
+        orderMenu.Items.Add(stripNumbers);
         sortLines.Click += (_, _) => orderMenu.IsOpen = true;
         AddCommand(homeCommands, uniqueLines);
         AddCommand(homeCommands, removeBlankLines);
