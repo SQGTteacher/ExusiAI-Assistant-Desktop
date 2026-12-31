@@ -219,6 +219,10 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     private readonly Button selectAllButton = CreateSecondaryButton("全选");
     private readonly Button resetZoomButton = CreateSecondaryButton("重置缩放");
     private readonly Button loadMoreButton = CreateSecondaryButton("加载下一页");
+    private readonly LessonClock lessonClock = new();
+    private readonly System.Windows.Threading.DispatcherTimer lessonTick = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    private readonly Button lessonToggle = CreateSecondaryButton("开始计时");
+    private readonly Button lessonReset = CreateSecondaryButton("归零");
     private readonly Button previousSlideButton = CreateSecondaryButton("上一页");
     private readonly Button nextSlideButton = CreateSecondaryButton("下一页");
     private readonly Button cancelButton = CreateSecondaryButton("取消");
@@ -719,6 +723,14 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         AddCommand(viewCommands, previousSlideButton);
         AddCommand(viewCommands, slideNumberBox);
         AddCommand(viewCommands, nextSlideButton);
+        lessonTick.Tick += (_, _) => ShowLessonTime();
+        lessonToggle.Click += (_, _) =>
+        {
+            lessonClock.Toggle();
+            lessonTick.IsEnabled = lessonClock.Running;
+            ShowLessonTime();
+        };
+        lessonReset.Click += (_, _) => ResetLessonTime();
         AddCommand(viewCommands, loadMoreButton);
         AddCommand(viewCommands, cancelButton);
         AddCommand(viewCommands, resetZoomButton);
@@ -783,7 +795,19 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         contentGrid.Children.Add(pagePreview);
         contentGrid.Children.Add(pdfPageScroll);
         contentGrid.Children.Add(tablePreview);
-        contentGrid.Children.Add(slideScroll);
+        // Keep timing controls outside the chrome hidden by F5 and outside the scrolling slide.
+        var slideHost = new DockPanel();
+        slideHost.SetBinding(VisibilityProperty, new System.Windows.Data.Binding(nameof(Visibility))
+        {
+            Source = slideScroll, Mode = System.Windows.Data.BindingMode.OneWay
+        });
+        var timing = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        AddCommand(timing, lessonToggle);
+        AddCommand(timing, lessonReset);
+        DockPanel.SetDock(timing, Dock.Bottom);
+        slideHost.Children.Add(timing);
+        slideHost.Children.Add(slideScroll);
+        contentGrid.Children.Add(slideHost);
         contentGrid.Children.Add(welcomePanel);
         canvas.Child = contentGrid;
 
@@ -3437,8 +3461,22 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         documentCanvas.BorderThickness = visible ? new Thickness(0) : new Thickness(1);
     }
 
+    private void ShowLessonTime()
+    {
+        var time = lessonClock.Elapsed;
+        lessonToggle.Content = $"{(lessonClock.Running ? "暂停" : "继续")} {(int)time.TotalMinutes:00}:{time.Seconds:00}";
+    }
+
+    private void ResetLessonTime()
+    {
+        lessonTick.Stop();
+        lessonClock.Reset();
+        lessonToggle.Content = "开始计时";
+    }
+
     private async Task CloseDocumentAsync()
     {
+        ResetLessonTime();
         statisticsTimer.Stop();
         CloseVideo();
         pageNavigationCancellation?.Cancel();
@@ -3588,6 +3626,7 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     {
         if (disposed) return;
         disposed = true;
+        lessonTick.Stop();
         CloseVideo();
         loadCancellation?.Cancel();
         loadCancellation?.Dispose();
