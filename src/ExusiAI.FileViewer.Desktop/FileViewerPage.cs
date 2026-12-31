@@ -3470,6 +3470,9 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         documentCanvas.BorderThickness = visible ? new Thickness(0) : new Thickness(1);
     }
 
+    internal bool LessonMenuOpen => lessonMode.IsDropDownOpen;
+    internal bool LessonSelectorActive => LessonMenuOpen || lessonMode.IsKeyboardFocusWithin;
+
     private TimeSpan LessonDuration => TimeSpan.FromMinutes(lessonMode.SelectedIndex switch
     {
         1 => 1, 2 => 3, 3 => 5, 4 => 10, 5 => 15, _ => 0

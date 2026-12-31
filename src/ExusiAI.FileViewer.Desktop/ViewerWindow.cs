@@ -286,20 +286,25 @@ internal sealed class ViewerWindow : Window
             e.Handled = true;
             TogglePresentationMode();
         }
+        else if (viewer?.LessonMenuOpen == true && e.Key == Key.Escape)
+        {
+            // Let the ComboBox dismiss its popup before exiting presentation mode.
+            return;
+        }
         else if (e.Key == Key.Escape && presentationMode)
         {
             e.Handled = true;
             TogglePresentationMode();
         }
         else if (viewer?.CanNavigateSlides == true &&
-                 Keyboard.FocusedElement is not TextBox &&
+                 !viewer.LessonSelectorActive && Keyboard.FocusedElement is not TextBox &&
                  e.Key is Key.PageDown or Key.Right or Key.Down or Key.Space)
         {
             e.Handled = true;
             await viewer.NextPageAsync();
         }
         else if (viewer?.CanNavigateSlides == true &&
-                 Keyboard.FocusedElement is not TextBox &&
+                 !viewer.LessonSelectorActive && Keyboard.FocusedElement is not TextBox &&
                  e.Key is Key.PageUp or Key.Left or Key.Up)
         {
             e.Handled = true;
