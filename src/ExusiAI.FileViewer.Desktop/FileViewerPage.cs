@@ -255,6 +255,8 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
     };
     private readonly TextBox slideNumberBox = new() { Width = 56, ToolTip = "输入幻灯片页码并按 Enter" };
     private readonly TextBox searchBox = new() { Name = "SearchQuery", Width = 230, MaxLength = 512, ToolTip = "搜索当前文档或当前工作表（最多 512 字符）" };
+    private readonly TextBox recentQuery = new() { Width = 128, MaxLength = 260, ToolTip = "文件名或路径，可用空格分隔关键词。Esc 清空" };
+    private readonly Button recentCount = CreateSecondaryButton("筛选最近");
     private readonly ComboBox recentFilesBox = new() { Width = 205, ToolTip = "最近打开" };
     private readonly ComboBox worksheetBox = new() { Width = 170, ToolTip = "切换工作表", Visibility = Visibility.Collapsed };
     private readonly Slider zoom = new()
@@ -666,7 +668,22 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
 
         var fileCommands = new WrapPanel { Orientation = Orientation.Horizontal };
         AddCommand(fileCommands, openButton);
+        AddCommand(fileCommands, recentCount);
+        AddCommand(fileCommands, recentQuery);
         AddCommand(fileCommands, recentFilesBox);
+        recentCount.ToolTip = "点击清空筛选并输入新关键词";
+        recentCount.Click += (_, _) => { recentQuery.Clear(); recentQuery.Focus(); };
+        recentQuery.TextChanged += (_, _) => FilterRecentFiles();
+        recentQuery.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { recentQuery.Clear(); e.Handled = true; }
+            if (e.Key == Key.Enter && recentFilesBox.HasItems)
+            {
+                recentFilesBox.Focus();
+                recentFilesBox.IsDropDownOpen = true;
+                e.Handled = true;
+            }
+        };
         AddCommand(fileCommands, saveButton);
         AddCommand(fileCommands, saveAsButton);
         AddCommand(fileCommands, reloadButton);
@@ -3291,7 +3308,19 @@ internal sealed partial class FileViewerPage : UserControl, IDisposable
         recentFilesBox.Visibility = settings.RememberRecentFiles ? Visibility.Visible : Visibility.Collapsed;
         clearRecentButton.Visibility = settings.RememberRecentFiles ? Visibility.Visible : Visibility.Collapsed;
         recentEntries = settings.RememberRecentFiles ? await recentFilesStore.LoadAsync() : [];
-        recentFilesBox.ItemsSource = settings.RememberRecentFiles ? recentEntries : null;
+        recentCount.Visibility = recentQuery.Visibility = recentFilesBox.Visibility;
+        if (!settings.RememberRecentFiles || recentEntries.Count == 0) recentQuery.Clear();
+        FilterRecentFiles();
+    }
+
+    private void FilterRecentFiles()
+    {
+        var filter = new RecentPathFilter(recentQuery.Text);
+        var matches = recentEntries.Where(entry => filter.Matches(entry.Path)).ToArray();
+        recentFilesBox.ItemsSource = settings.RememberRecentFiles ? matches : null;
+        recentCount.Content = string.IsNullOrWhiteSpace(recentQuery.Text)
+            ? $"筛选最近 ({matches.Length})"
+            : matches.Length == 0 ? "无匹配 · 清空" : $"清空筛选 ({matches.Length})";
     }
 
     private Task RefreshWelcomeAsync()
