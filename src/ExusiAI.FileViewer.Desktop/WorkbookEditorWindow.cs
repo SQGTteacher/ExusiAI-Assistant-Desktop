@@ -186,6 +186,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         Add("转置复制", CopyTransposed);
         Add("导出选区 CSV", ExportCsv);
         Add("选中重复值", SelectDuplicates);
+        Add("选区分析", AnalyzeSelection);
         Add("清空内容", ClearSelected);
         Add("向下填充", () => FillSelected(false));
         Add("向右填充", () => FillSelected(true));
