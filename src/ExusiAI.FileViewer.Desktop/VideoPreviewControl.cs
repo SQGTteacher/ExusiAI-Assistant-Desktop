@@ -23,6 +23,10 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
     private MediaPlayer? player;
     private bool dragging;
     private bool updating;
+    private readonly ComboBox chapters = new() { Width = 132, Margin = new Thickness(4), ToolTip = "本次视频的时间标记" };
+    private readonly List<long> chapterTimes = new();
+    private readonly Button markChapter = new() { Content = "添加标记", IsEnabled = false, Margin = new Thickness(4) };
+    private readonly Button goChapter = new() { Content = "跳转", IsEnabled = false, Margin = new Thickness(4), ToolTip = "跳转并退出 A/B 循环" };
     private int generation;
     private static readonly float[] Rates = [.5f, .75f, 1f, 1.25f, 1.5f, 2f];
     private readonly ComboBox speed = new()
@@ -76,6 +80,34 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         footer.Children.Add(end);
         footer.Children.Add(reset);
         footer.Children.Add(marks);
+        footer.Children.Add(markChapter);
+        footer.Children.Add(chapters);
+        footer.Children.Add(goChapter);
+        var remove = new Button { Content = "删除标记", Margin = new Thickness(4), IsEnabled = false };
+        footer.Children.Add(remove);
+        chapters.SelectionChanged += (_, _) => remove.IsEnabled = chapters.SelectedIndex >= 0;
+        markChapter.Click += (_, _) =>
+        {
+            if (player?.IsSeekable != true || dragging) return;
+            var time = player.Time;
+            var index = ExusiAI.FileViewer.Core.VideoChapters.Insert(chapterTimes, time, player.Length);
+            if (index < 0) { marks.Text = "请选择有效位置，每个视频最多 50 个标记"; return; }
+            RefreshChapters(index);
+        };
+        goChapter.Click += (_, _) =>
+        {
+            var index = chapters.SelectedIndex;
+            if (player?.IsSeekable != true || dragging || index < 0 || index >= chapterTimes.Count) return;
+            ClearRange();
+            player.Time = chapterTimes[index];
+        };
+        remove.Click += (_, _) =>
+        {
+            var index = chapters.SelectedIndex;
+            if (index < 0 || index >= chapterTimes.Count) return;
+            chapterTimes.RemoveAt(index);
+            RefreshChapters(Math.Min(index, chapterTimes.Count - 1));
+        };
         SetRow(footer, 2);
         Children.Add(footer);
         start.Click += (_, _) =>
@@ -125,6 +157,8 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
             speed.IsEnabled = player.IsPlaying || player.State == VLCState.Paused;
             if (speed.IsEnabled && !speed.IsDropDownOpen) speed.SelectedIndex = Array.IndexOf(Rates, player.Rate);
             rewind.IsEnabled = forward.IsEnabled = speed.IsEnabled && player.IsSeekable && player.Length > 0;
+            markChapter.IsEnabled = rewind.IsEnabled;
+            goChapter.IsEnabled = rewind.IsEnabled && chapters.SelectedIndex >= 0;
             if (!dragging) seek.Value = Math.Clamp(player.Time, 0, seek.Maximum);
             play.Content = player.IsPlaying ? "暂停" : "播放";
             if (player.Length > 0)
@@ -163,6 +197,13 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         }
     }
 
+    private void RefreshChapters(int index)
+    {
+        chapters.ItemsSource = chapterTimes.Select(t => TimeSpan.FromMilliseconds(t).ToString("g")).ToArray();
+        chapters.SelectedIndex = index;
+        goChapter.IsEnabled = rewind.IsEnabled && index >= 0;
+    }
+
     private void Jump(bool ahead)
     {
         if (player?.IsSeekable != true || dragging || player.Length <= 0) return;
@@ -181,6 +222,9 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         dragging = false;
         speed.IsEnabled = rewind.IsEnabled = forward.IsEnabled = false;
         speed.SelectedIndex = 2;
+        chapterTimes.Clear();
+        RefreshChapters(-1);
+        markChapter.IsEnabled = false;
         generation++;
         timer.Stop();
         view.MediaPlayer = null;
