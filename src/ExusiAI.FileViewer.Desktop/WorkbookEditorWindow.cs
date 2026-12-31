@@ -183,6 +183,7 @@ internal sealed partial class WorkbookEditorWindow : Window
         Add("右移", () => Shift(0, WidthBlock));
         bar.Children.Add(kind);
         Add("粘贴", Paste);
+        Add("转置复制", CopyTransposed);
         Add("清空内容", ClearSelected);
         Add("向下填充", () => FillSelected(false));
         Add("向右填充", () => FillSelected(true));
@@ -457,6 +458,26 @@ internal sealed partial class WorkbookEditorWindow : Window
                 var index = (int)(at.Number - top);
                 grid.SelectedCells.Add(new DataGridCellInfo(grid.Items[index], item.Column));
             }
+        }
+        catch (Exception ex) { note.Text = ex.Message; }
+    }
+
+    private void CopyTransposed()
+    {
+        try
+        {
+            var selection = new Dictionary<(long Row, int Column), string>();
+            foreach (var cell in grid.SelectedCells)
+            {
+                var index = grid.Columns.IndexOf(cell.Column);
+                if (index < 1 || cell.Item is not Line line)
+                    throw new InvalidOperationException("请选择数据区域，不含行号。");
+                var at = line.At(index - 1);
+                selection.Add((at.Row, at.Column), RenderValue(current, at.ToString()));
+            }
+            var text = TransposedTable.Copy(selection);
+            Clipboard.SetText(text);
+            note.Text = $"已转置复制 {selection.Count} 个单元格（当前显示值）。";
         }
         catch (Exception ex) { note.Text = ex.Message; }
     }
