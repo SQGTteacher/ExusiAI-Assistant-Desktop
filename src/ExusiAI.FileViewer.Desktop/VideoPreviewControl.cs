@@ -24,6 +24,14 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
     private bool dragging;
     private bool updating;
     private int generation;
+    private static readonly float[] Rates = [.5f, .75f, 1f, 1.25f, 1.5f, 2f];
+    private readonly ComboBox speed = new()
+    {
+        ItemsSource = new[] { "0.5×", "0.75×", "1×", "1.25×", "1.5×", "2×" },
+        SelectedIndex = 2, Margin = new Thickness(4), ToolTip = "播放速度", IsEnabled = false
+    };
+    private readonly Button rewind = new() { Content = "−10 秒", Margin = new Thickness(4), IsEnabled = false };
+    private readonly Button forward = new() { Content = "+10 秒", Margin = new Thickness(4), IsEnabled = false };
     private readonly ExusiAI.FileViewer.Core.PlaybackRange range = new();
     private readonly TextBlock marks = new() { VerticalAlignment = VerticalAlignment.Center };
 
@@ -48,6 +56,22 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         var start = new Button { Content = "设 A", Margin = new Thickness(4) };
         var end = new Button { Content = "设 B 并循环", Margin = new Thickness(4) };
         var reset = new Button { Content = "取消循环", Margin = new Thickness(4) };
+        footer.Children.Add(rewind);
+        footer.Children.Add(forward);
+        footer.Children.Add(speed);
+        rewind.Click += (_, _) => Jump(false);
+        forward.Click += (_, _) => Jump(true);
+        speed.SelectionChanged += (_, _) =>
+        {
+            if (updating || player is null || !speed.IsEnabled || speed.SelectedIndex < 0) return;
+            var rate = Rates[speed.SelectedIndex];
+            if (player.SetRate(rate) != 0)
+            {
+                speed.IsEnabled = false;
+                speed.SelectedIndex = Array.IndexOf(Rates, player.Rate);
+                marks.Text = "当前媒体不支持该速度";
+            }
+        };
         footer.Children.Add(start);
         footer.Children.Add(end);
         footer.Children.Add(reset);
@@ -98,6 +122,9 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
                 player.Time = target;
             seek.Maximum = Math.Max(1, player.Length);
             seek.IsEnabled = player.IsSeekable;
+            speed.IsEnabled = player.IsPlaying || player.State == VLCState.Paused;
+            if (speed.IsEnabled && !speed.IsDropDownOpen) speed.SelectedIndex = Array.IndexOf(Rates, player.Rate);
+            rewind.IsEnabled = forward.IsEnabled = speed.IsEnabled && player.IsSeekable && player.Length > 0;
             if (!dragging) seek.Value = Math.Clamp(player.Time, 0, seek.Maximum);
             play.Content = player.IsPlaying ? "暂停" : "播放";
             if (player.Length > 0)
@@ -136,6 +163,12 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
         }
     }
 
+    private void Jump(bool ahead)
+    {
+        if (player?.IsSeekable != true || dragging || player.Length <= 0) return;
+        player.Time = ExusiAI.FileViewer.Core.VideoJump.Target(player.Time, player.Length, ahead, range.Start, range.End);
+    }
+
     private void ClearRange()
     {
         range.Reset();
@@ -146,6 +179,8 @@ internal sealed class VideoPreviewControl : Grid, IDisposable
     {
         ClearRange();
         dragging = false;
+        speed.IsEnabled = rewind.IsEnabled = forward.IsEnabled = false;
+        speed.SelectedIndex = 2;
         generation++;
         timer.Stop();
         view.MediaPlayer = null;
