@@ -14,8 +14,8 @@ public static class SelectionCsv
         {
             var trimmed = value.TrimStart();
             if (trimmed.Length > 0 && trimmed[0] is '=' or '+' or '-' or '@' &&
-                !decimal.TryParse(trimmed, System.Globalization.NumberStyles.Float,
-                    System.Globalization.CultureInfo.InvariantCulture, out _))
+                (!double.TryParse(trimmed, System.Globalization.NumberStyles.Float,
+                    System.Globalization.CultureInfo.InvariantCulture, out var number) || !double.IsFinite(number)))
                 value = "'" + value;
             return value.Length == 0 ? "\"\"" : ViewerDocumentExporter.EscapeField(value, ',');
         }

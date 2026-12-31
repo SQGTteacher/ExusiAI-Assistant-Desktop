@@ -4,6 +4,15 @@ namespace ExusiAI.FileViewer.Core.Tests;
 
 public sealed class SelectionCsvTests
 {
+    [Theory]
+    [InlineData("-1E100", "-1E100")]
+    [InlineData("+1E100", "+1E100")]
+    [InlineData("-1E999", "'-1E999")]
+    [InlineData("+SUM(A1)", "'+SUM(A1)")]
+    [InlineData("-12+1", "'-12+1")]
+    public void PreservesOnlyFiniteSignedNumbers(string input, string expected) =>
+        Assert.Equal(expected, SelectionCsv.Encode(new Dictionary<(long, int), string> { [(1, 1)] = input }));
+
     [Fact]
     public void OrdersAndEscapesCells()
     {
